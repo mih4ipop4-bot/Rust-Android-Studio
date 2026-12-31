@@ -166,7 +166,7 @@ pub struct StudioApp {
     emulator_stop_tx: Option<oneshot::Sender<()>>,
 }
 
-#derive(Debug, Clone)]
+#[derive(Debug, Clone)]
 struct EditorTab {
     path: Option<PathBuf>,
     text: String,
