@@ -18,6 +18,8 @@ pub struct StudioApp {
     runtime: Handle,
     bottom_tab: BottomTab,
     pending_action: Option<PendingAction>,
+    project_root: Option<PathBuf>,
+    project_entries: Vec<(PathBuf, usize, bool)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +52,8 @@ impl StudioApp {
             runtime,
             bottom_tab: BottomTab::Build,
             pending_action: None,
+            project_root: None,
+            project_entries: Vec::new(),
         }
     }
 
@@ -72,6 +76,61 @@ impl StudioApp {
             self.pending_action = Some(PendingAction::NewFile);
         } else {
             self.new_file();
+        }
+    }
+
+    fn open_project(&mut self) {
+        let Some(path) = rfd::FileDialog::new().pick_folder() else {
+            return;
+        };
+        self.project_root = Some(path.clone());
+        self.refresh_project_tree();
+        self.state.status = format!("Project opened: {}", path.display());
+        self.state.push_log(format!("Project opened: {}", path.display()));
+    }
+
+    fn refresh_project_tree(&mut self) {
+        self.project_entries.clear();
+        let Some(root) = self.project_root.clone() else { return; };
+        Self::collect_project_entries(&root, 0, &mut self.project_entries);
+    }
+
+    fn collect_project_entries(root: &std::path::Path, depth: usize, entries: &mut Vec<(PathBuf, usize, bool)>) {
+        if depth > 4 || entries.len() >= 500 { return; }
+        let Ok(read_dir) = std::fs::read_dir(root) else { return; };
+        let mut children: Vec<_> = read_dir.filter_map(Result::ok).collect();
+        children.sort_by_key(|entry| {
+            let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+            (!is_dir, entry.file_name().to_string_lossy().to_lowercase())
+        });
+        for entry in children {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with('.') || name == "target" || name == "build" || name == ".gradle" {
+                continue;
+            }
+            let path = entry.path();
+            let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+            entries.push((path.clone(), depth, is_dir));
+            if is_dir {
+                Self::collect_project_entries(&path, depth + 1, entries);
+            }
+            if entries.len() >= 500 { break; }
+        }
+    }
+
+    fn load_project_file(&mut self, path: PathBuf) {
+        match std::fs::read_to_string(&path) {
+            Ok(contents) => {
+                self.editor_text = contents;
+                self.current_file = Some(path.clone());
+                self.is_dirty = false;
+                self.state.status = format!("Opened {}", path.display());
+                self.state.push_log(format!("Opened file: {}", path.display()));
+            }
+            Err(error) => {
+                self.state.status = format!("Could not open file: {error}");
+                self.state.push_log(format!("Open failed: {error}"));
+            }
         }
     }
 
@@ -139,23 +198,56 @@ impl StudioApp {
         self.state.push_log("Created a new editor buffer.");
     }
 
-    fn render_project_panel(&self, ui: &mut egui::Ui) {
-        ui.heading("PROJECT");
+    fn render_project_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("PROJECT");
+            if ui.small_button("Open").clicked() { self.open_project(); }
+            if ui.small_button("↻").on_hover_text("Refresh project tree").clicked() { self.refresh_project_tree(); }
+        });
         ui.separator();
-        if let Some(path) = &self.current_file {
-            ui.horizontal(|ui| {
-                ui.label("📁");
-                ui.strong(path.parent().unwrap_or_else(|| std::path::Path::new(".")).display().to_string());
+
+        if let Some(root) = &self.project_root {
+            ui.label(egui::RichText::new(root.file_name().unwrap_or_default().to_string_lossy()).strong());
+            ui.label(egui::RichText::new(root.display().to_string()).small().color(egui::Color32::GRAY));
+            ui.separator();
+            let entries = self.project_entries.clone();
+            let mut selected_file = None;
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for (path, depth, is_dir) in entries {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    ui.horizontal(|ui| {
+                        ui.add_space(depth as f32 * 12.0);
+                        if is_dir {
+                            ui.label("📁");
+                            ui.label(name.as_ref());
+                        } else {
+                            let icon = match path.extension().and_then(|ext| ext.to_str()) {
+                                Some("kt" | "java") => "◇",
+                                Some("xml") => "▤",
+                                Some("gradle" | "kts") => "⚙",
+                                _ => "📄",
+                            };
+                            ui.label(icon);
+                            if ui.selectable_label(self.current_file.as_ref() == Some(&path), name.as_ref()).clicked() {
+                                selected_file = Some(path);
+                            }
+                        }
+                    });
+                }
             });
-            ui.indent("active_file_tree", |ui| {
-                ui.label("📄");
-                ui.label(path.file_name().unwrap_or_default().to_string_lossy());
-            });
+            if let Some(path) = selected_file {
+                if self.is_dirty {
+                    self.state.status = "Save or discard current changes before opening another file.".to_owned();
+                } else {
+                    self.load_project_file(path);
+                }
+            }
         } else {
-            ui.label("📁  No project opened");
+            ui.label("No project opened");
             ui.add_space(4.0);
-            ui.label("Open a source file to begin editing.");
+            ui.label("Choose Open to select an Android project folder.");
         }
+
         ui.add_space(16.0);
         ui.heading("TOOL WINDOWS");
         ui.label("▸ Build");
@@ -289,6 +381,7 @@ impl eframe::App for StudioApp {
                 if ui.button("New").clicked() { self.request_new_file(); }
                 if ui.button("Open").clicked() { self.request_open_file(); }
                 if ui.button("Save").clicked() { self.save_file(); }
+                if ui.button("Open Project").clicked() { self.open_project(); }
                 ui.separator();
                 let _ = ui.add_enabled(false, egui::Button::new("▶ Run"));
                 let _ = ui.add_enabled(false, egui::Button::new("⚒ Build"));
