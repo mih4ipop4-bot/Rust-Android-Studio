@@ -19,6 +19,8 @@ The current workspace includes:
 - ADB device discovery through `adb devices -l`.
 - Device selection, including visible unauthorized/offline states.
 - Run action using Gradle `installDebug` and ADB to launch the selected package.
+- Live ADB Logcat stream with Start/Stop controls and All, Debug, Info, Warn, and Error filters.
+- Logcat output is capped to the latest 3,000 lines to keep the UI responsive.
 - Build/task results and status messages in the UI.
 
 File operations currently use UTF-8 text. Binary files are not supported by the editor.
