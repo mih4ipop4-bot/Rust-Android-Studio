@@ -1023,3 +1023,29 @@ impl eframe::App for StudioApp {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 }
+
+
+#[cfg(test)]
+mod logcat_filter_tests {
+    use super::LogcatFilter;
+
+    #[test]
+    fn filters_android_log_levels() {
+        assert!(LogcatFilter::Debug.matches("12-31 10:00:00.000  123  123 D Sample: debug"));
+        assert!(LogcatFilter::Info.matches("12-31 10:00:00.000  123  123 I Sample: info"));
+        assert!(LogcatFilter::Warn.matches("12-31 10:00:00.000  123  123 W Sample: warning"));
+        assert!(LogcatFilter::Error.matches("12-31 10:00:00.000  123  123 E Sample: error"));
+    }
+
+    #[test]
+    fn all_filter_accepts_any_log_line() {
+        assert!(LogcatFilter::All.matches("arbitrary log output"));
+    }
+
+    #[test]
+    fn level_filters_reject_other_levels() {
+        let debug_line = "12-31 10:00:00.000  123  123 D Sample: debug";
+        assert!(!LogcatFilter::Error.matches(debug_line));
+        assert!(!LogcatFilter::Warn.matches(debug_line));
+    }
+}
