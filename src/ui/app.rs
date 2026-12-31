@@ -230,7 +230,7 @@ impl StudioApp {
                             };
                             ui.label(icon);
                             if ui.selectable_label(self.current_file.as_ref() == Some(&path), name.as_ref()).clicked() {
-                                selected_file = Some(path);
+                                selected_file = Some(path.clone());
                             }
                         }
                     });
