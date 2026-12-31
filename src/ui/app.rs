@@ -63,7 +63,7 @@ impl StudioApp {
 
     fn collect_background_events(&mut self) {
         while let Ok(event) = self.event_rx.try_recv() {
-            if matches!(event, AppEvent::BuildFinished { .. }) {
+            if matches!(&event, AppEvent::BuildFinished { .. }) {
                 self.is_building = false;
             }
             self.state.apply(event);
