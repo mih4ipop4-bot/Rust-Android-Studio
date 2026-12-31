@@ -4,17 +4,22 @@ A minimalist Windows desktop IDE for Android development, written in Rust.
 
 ## Stage 1 — MVP Foundation
 
-The native desktop shell, non-blocking UI/event foundation, Ropey-backed editor buffer, Syntect language detection, and modular boundaries for Gradle, ADB, and emulator tooling are in place.
+The native desktop shell, non-blocking UI/event foundation, Ropey-backed editor buffer, Syntect syntax highlighting, and modular boundaries for Gradle, ADB, and emulator tooling are in place.
 
-## Stage 2 — Editor workflow
+## Stage 2 — Editor and Android workflow
 
-The editor now supports:
-- Create a new text buffer.
-- Open a text/source file through the native Windows file picker.
-- Save and Save As through the native file picker.
+The current workspace includes:
+- Create, open, save, and Save As for UTF-8 source/text files.
 - `Ctrl+O` to open and `Ctrl+S` to save.
-- Active-file display, syntax identification by extension, and modified-state indication.
-- Status and operation messages in the console.
+- Unsaved-change confirmation before replacing the current buffer.
+- Project folder explorer with file opening and refresh.
+- Syntax highlighting and line-number gutter.
+- Resizable Project, Editor, Emulator, and Build Output panels.
+- Asynchronous Gradle `assembleDebug` execution.
+- ADB device discovery through `adb devices -l`.
+- Device selection, including visible unauthorized/offline states.
+- Run action using Gradle `installDebug` and ADB to launch the selected package.
+- Build/task results and status messages in the UI.
 
 File operations currently use UTF-8 text. Binary files are not supported by the editor.
 
@@ -22,13 +27,20 @@ File operations currently use UTF-8 text. Binary files are not supported by the 
 
 - Windows 10/11 (x64)
 - Rust stable toolchain with Cargo
-- For Android builds in later stages: JDK, Android SDK, Gradle wrapper, and ADB
+- JDK compatible with the Android project
+- Android SDK and Android Gradle project wrapper
+- Android SDK Platform-Tools (ADB)
+- USB debugging enabled and authorized on a connected Android device, or a running emulator
 
-## Run
+ADB is resolved from `ANDROID_HOME` or `ANDROID_SDK_ROOT`, then the standard Windows SDK location under `%LOCALAPPDATA%\Android\Sdk\platform-tools`, and finally from `PATH`.
+
+## Run the IDE
 
 ```powershell
 cargo run
 ```
+
+Open an Android project folder. In the Emulator panel, press **Refresh** to discover connected devices. Select an authorized device (state `device`), then use **Build** or **Run**.
 
 ## Verify
 
@@ -43,12 +55,12 @@ GitHub Actions runs the checks on Windows for pushes and pull requests to `main`
 
 - `ui`: eframe/egui desktop shell, editor and panels
 - `core`: application events and shared state
-- `editor`: Ropey document buffer and Syntect syntax lookup
-- `tooling`: asynchronous Gradle and ADB process boundaries
+- `editor`: Ropey document buffer and Syntect syntax highlighting
+- `tooling`: Gradle and ADB process integration
 - `emulator`: emulator lifecycle boundary
 
-The UI is designed not to wait synchronously for external build/device processes. Tooling work will run on Tokio and report events through channels.
+The UI does not wait synchronously for external build/device processes. Tooling work runs on Tokio and reports events through channels.
 
 ## Not implemented yet
 
-Project-tree navigation, Gradle build execution, Android device discovery, Logcat streaming, and emulator management are planned for later stages.
+Live streaming of Gradle output, Logcat streaming, interactive terminal, emulator lifecycle controls, and process cancellation (Stop) remain future work.
