@@ -11,6 +11,38 @@ use crate::core::app_state::AppState;
 use crate::core::events::AppEvent;
 use crate::editor::syntax::{highlighted_layout, syntax_name_for_path};
 
+async fn run_command_streaming(
+    mut command: Command,
+    sender: Sender<AppEvent>,
+) -> Result<std::process::ExitStatus, String> {
+    command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    let mut child = command.spawn().map_err(|error| format!("Could not start process: {error}"))?;
+    let stdout = child.stdout.take().ok_or_else(|| "Process stdout unavailable.".to_owned())?;
+    let stderr = child.stderr.take().ok_or_else(|| "Process stderr unavailable.".to_owned())?;
+
+    let stdout_sender = sender.clone();
+    let stdout_task = tokio::spawn(async move {
+        let mut reader = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = reader.next_line().await {
+            if stdout_sender.send(AppEvent::BuildOutput(line)).is_err() { break; }
+        }
+    });
+    let stderr_task = tokio::spawn(async move {
+        let mut reader = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = reader.next_line().await {
+            if sender.send(AppEvent::BuildOutput(line)).is_err() { break; }
+        }
+    });
+
+    let status = child.wait().await.map_err(|error| format!("Process wait failed: {error}"))?;
+    let _ = stdout_task.await;
+    let _ = stderr_task.await;
+    Ok(status)
+}
+
 pub struct StudioApp {
     state: AppState,
     event_tx: Sender<AppEvent>,
@@ -315,21 +347,11 @@ impl StudioApp {
                 command
             };
 
-            let result = command.current_dir(&project_root).output().await;
+            command.current_dir(&project_root);
+            let result = run_command_streaming(command, sender.clone()).await;
             let (success, message) = match result {
-                Ok(output) => {
-                    let mut details = String::from_utf8_lossy(&output.stdout).into_owned();
-                    let errors = String::from_utf8_lossy(&output.stderr);
-                    if !errors.trim().is_empty() {
-                        if !details.is_empty() { details.push('\n'); }
-                        details.push_str(&errors);
-                    }
-                    if details.trim().is_empty() {
-                        details = format!("Gradle exited with {}.", output.status);
-                    }
-                    (output.status.success(), details)
-                }
-                Err(error) => (false, format!("Could not launch Gradle: {error}")),
+                Ok(status) => (status.success(), format!("Gradle assembleDebug exited with {status}.")),
+                Err(error) => (false, error),
             };
             let _ = sender.send(AppEvent::BuildFinished { task: "Gradle build".to_owned(), success, message });
         });
@@ -378,18 +400,11 @@ impl StudioApp {
                 command.arg("installDebug");
                 command
             };
-            let install = gradle.current_dir(&project_root).env("ANDROID_SERIAL", &selected_device).output().await;
+            gradle.current_dir(&project_root).env("ANDROID_SERIAL", &selected_device);
+            let install = run_command_streaming(gradle, sender.clone()).await;
             let (success, mut details) = match install {
-                Ok(output) => {
-                    let mut details = String::from_utf8_lossy(&output.stdout).into_owned();
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    if !stderr.trim().is_empty() {
-                        if !details.is_empty() { details.push('\n'); }
-                        details.push_str(&stderr);
-                    }
-                    (output.status.success(), details)
-                }
-                Err(error) => (false, format!("Could not launch Gradle: {error}")),
+                Ok(status) => (status.success(), format!("Gradle installDebug exited with {status}.")),
+                Err(error) => (false, error),
             };
 
             let (success, message) = if success {
