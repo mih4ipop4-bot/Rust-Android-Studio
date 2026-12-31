@@ -328,19 +328,11 @@ impl StudioApp {
     }
 
     fn request_open_file(&mut self) {
-        if self.is_dirty {
-            self.pending_action = Some(PendingAction::OpenFile);
-        } else {
-            self.open_file();
-        }
+        self.open_file();
     }
 
     fn request_new_file(&mut self) {
-        if self.is_dirty {
-            self.pending_action = Some(PendingAction::NewFile);
-        } else {
-            self.new_file();
-        }
+        self.new_file();
     }
 
     fn refresh_adb_devices(&mut self) {
@@ -785,6 +777,25 @@ impl StudioApp {
                 .unwrap_or_else(|| "Untitled buffer".to_owned());
         }
     }
+ 
+    fn close_tab(&mut self, index: usize) {
+        if self.open_tabs.len() <= 1 || index >= self.open_tabs.len() || self.open_tabs[index].dirty {
+            return;
+        }
+        self.sync_active_tab();
+        self.open_tabs.remove(index);
+        if index < self.active_tab {
+            self.active_tab -= 1;
+        } else if index == self.active_tab {
+            self.active_tab = self.active_tab.min(self.open_tabs.len() - 1);
+            if let Some(tab) = self.open_tabs.get(self.active_tab) {
+                self.current_file = tab.path.clone();
+                self.editor_text.clone_from(&tab.text);
+                self.is_dirty = tab.dirty;
+            }
+        }
+        self.state.status = "Editor tab closed.".to_owned();
+    }
 
     fn open_document_tab(&mut self, path: PathBuf, contents: String) {
         self.sync_active_tab();
@@ -913,11 +924,7 @@ impl StudioApp {
                 }
             });
             if let Some(path) = selected_file {
-                if self.is_dirty {
-                    self.pending_action = Some(PendingAction::OpenProjectFile(path));
-                } else {
-                    self.load_project_file(path);
-                }
+                self.load_project_file(path);
             }
         } else {
             ui.label("No project opened");
@@ -1194,12 +1201,19 @@ impl eframe::App for StudioApp {
                         .unwrap_or_else(|| "untitled".to_owned());
                     (index, name, tab.dirty, index == self.active_tab)
                 }).collect();
+                let mut activate = None;
+                let mut close = None;
                 for (index, name, dirty, active) in tab_labels {
                     let label = if dirty { format!("● {name}") } else { name };
-                    if ui.selectable_label(active, label).clicked() {
-                        self.activate_tab(index);
-                    }
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(active, label).clicked() { activate = Some(index); }
+                        if ui.add_enabled(!dirty && self.open_tabs.len() > 1, egui::Button::new("×"))
+                            .on_hover_text(if dirty { "Save this tab before closing" } else { "Close tab" })
+                            .clicked() { close = Some(index); }
+                    });
                 }
+                if let Some(index) = activate { self.activate_tab(index); }
+                if let Some(index) = close { self.close_tab(index); }
             });
             ui.separator();
             ui.horizontal(|ui| {
