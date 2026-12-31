@@ -137,6 +137,8 @@ pub struct StudioApp {
     editor_text: String,
     current_file: Option<PathBuf>,
     is_dirty: bool,
+    open_tabs: Vec<EditorTab>,
+    active_tab: usize,
     is_building: bool,
     runtime: Handle,
     bottom_tab: BottomTab,
@@ -162,6 +164,13 @@ pub struct StudioApp {
     is_loading_avds: bool,
     is_emulator_running: bool,
     emulator_stop_tx: Option<oneshot::Sender<()>>,
+}
+
+#derive(Debug, Clone)]
+struct EditorTab {
+    path: Option<PathBuf>,
+    text: String,
+    dirty: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -225,6 +234,8 @@ impl StudioApp {
             editor_text: String::from("// Welcome to Rust Android Studio\n"),
             current_file: None,
             is_dirty: false,
+            open_tabs: vec![EditorTab { path: None, text: String::from("// Welcome to Rust Android Studio\n"), dirty: false }],
+            active_tab: 0,
             is_building: false,
             runtime,
             bottom_tab: BottomTab::Build,
@@ -753,15 +764,51 @@ impl StudioApp {
         }
     }
 
+    fn sync_active_tab(&mut self) {
+        if let Some(tab) = self.open_tabs.get_mut(self.active_tab) {
+            tab.path = self.current_file.clone();
+            tab.text.clone_from(&self.editor_text);
+            tab.dirty = self.is_dirty;
+        }
+    }
+
+    fn activate_tab(&mut self, index: usize) {
+        if index >= self.open_tabs.len() || index == self.active_tab { return; }
+        self.sync_active_tab();
+        self.active_tab = index;
+        if let Some(tab) = self.open_tabs.get(index) {
+            self.current_file = tab.path.clone();
+            self.editor_text.clone_from(&tab.text);
+            self.is_dirty = tab.dirty;
+            self.state.status = self.current_file.as_ref()
+                .map(|path| format!("Opened {}", path.display()))
+                .unwrap_or_else(|| "Untitled buffer".to_owned());
+        }
+    }
+
+    fn open_document_tab(&mut self, path: PathBuf, contents: String) {
+        self.sync_active_tab();
+        if let Some(index) = self.open_tabs.iter().position(|tab| tab.path.as_ref() == Some(&path)) {
+            self.active_tab = index;
+            if let Some(tab) = self.open_tabs.get(index) {
+                self.editor_text.clone_from(&tab.text);
+                self.current_file = tab.path.clone();
+                self.is_dirty = tab.dirty;
+            }
+        } else {
+            self.open_tabs.push(EditorTab { path: Some(path.clone()), text: contents, dirty: false });
+            self.active_tab = self.open_tabs.len() - 1;
+            self.editor_text = self.open_tabs[self.active_tab].text.clone();
+            self.current_file = Some(path.clone());
+            self.is_dirty = false;
+        }
+        self.state.status = format!("Opened {}", path.display());
+        self.state.push_log(format!("Opened file: {}", path.display()));
+    }
+
     fn load_project_file(&mut self, path: PathBuf) {
         match std::fs::read_to_string(&path) {
-            Ok(contents) => {
-                self.editor_text = contents;
-                self.current_file = Some(path.clone());
-                self.is_dirty = false;
-                self.state.status = format!("Opened {}", path.display());
-                self.state.push_log(format!("Opened file: {}", path.display()));
-            }
+            Ok(contents) => self.open_document_tab(path, contents),
             Err(error) => {
                 self.state.status = format!("Could not open file: {error}");
                 self.state.push_log(format!("Open failed: {error}"));
@@ -773,18 +820,9 @@ impl StudioApp {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("Source and text files", &["rs", "kt", "java", "xml", "gradle", "kts", "toml", "json", "txt", "md"])
             .pick_file()
-        else {
-            return;
-        };
-
+        else { return; };
         match std::fs::read_to_string(&path) {
-            Ok(contents) => {
-                self.editor_text = contents;
-                self.current_file = Some(path.clone());
-                self.is_dirty = false;
-                self.state.status = format!("Opened {}", path.display());
-                self.state.push_log(format!("Opened file: {}", path.display()));
-            }
+            Ok(contents) => self.open_document_tab(path, contents),
             Err(error) => {
                 self.state.status = format!("Could not open file: {error}");
                 self.state.push_log(format!("Open failed: {error}"));
@@ -815,6 +853,7 @@ impl StudioApp {
             Ok(()) => {
                 self.current_file = Some(path.clone());
                 self.is_dirty = false;
+                self.sync_active_tab();
                 self.state.status = format!("Saved {}", path.display());
                 self.state.push_log(format!("Saved file: {}", path.display()));
             }
@@ -826,11 +865,14 @@ impl StudioApp {
     }
 
     fn new_file(&mut self) {
+        self.sync_active_tab();
+        self.open_tabs.push(EditorTab { path: None, text: String::new(), dirty: false });
+        self.active_tab = self.open_tabs.len() - 1;
         self.editor_text.clear();
         self.current_file = None;
         self.is_dirty = false;
         self.state.status = "New file".to_owned();
-        self.state.push_log("Created a new editor buffer.");
+        self.state.push_log("Created a new editor tab.");
     }
 
     fn render_project_panel(&mut self, ui: &mut egui::Ui) {
@@ -1144,6 +1186,22 @@ impl eframe::App for StudioApp {
             .show(ctx, |ui| self.render_emulator_panel(ui));
 
         egui::CentralPanel::default().show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let tab_labels: Vec<(usize, String, bool, bool)> = self.open_tabs.iter().enumerate().map(|(index, tab)| {
+                    let name = tab.path.as_ref()
+                        .and_then(|path| path.file_name())
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "untitled".to_owned());
+                    (index, name, tab.dirty, index == self.active_tab)
+                }).collect();
+                for (index, name, dirty, active) in tab_labels {
+                    let label = if dirty { format!("● {name}") } else { name };
+                    if ui.selectable_label(active, label).clicked() {
+                        self.activate_tab(index);
+                    }
+                }
+            });
+            ui.separator();
             ui.horizontal(|ui| {
                 let name = self.current_file.as_ref()
                     .and_then(|path| path.file_name())
@@ -1205,6 +1263,7 @@ impl eframe::App for StudioApp {
             if editor_changed {
                 self.is_dirty = true;
                 self.state.status = "Modified".to_owned();
+                self.sync_active_tab();
             }
         });
 
