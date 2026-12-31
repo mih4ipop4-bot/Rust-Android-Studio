@@ -133,7 +133,7 @@ impl StudioApp {
                 }
                 Err(error) => (false, format!("Could not launch Gradle: {error}")),
             };
-            let _ = sender.send(AppEvent::BuildFinished { success, message });
+            let _ = sender.send(AppEvent::BuildFinished { task: "Install & launch".to_owned(), success, message });
         });
     }
 
