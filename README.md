@@ -23,6 +23,8 @@ The current workspace includes:
 - Logcat output is capped to the latest 3,000 lines to keep the UI responsive.
 - Build/task results and status messages in the UI.
 - Project-scoped command terminal with asynchronous execution and live output (Windows `cmd.exe`, Unix `sh`).
+- Stop control for active Gradle Build/Run and terminal commands, including Windows process-tree termination.
+- Build Output history is capped at 5,000 lines; terminal at 2,000 and Logcat at 3,000.
 
 File operations currently use UTF-8 text. Binary files are not supported by the editor.
 
@@ -66,4 +68,4 @@ The UI does not wait synchronously for external build/device processes. Tooling 
 
 ## Not implemented yet
 
-Persistent interactive shell sessions, emulator lifecycle controls, and cancellation of Gradle/terminal tasks from the global Stop button remain future work.
+Persistent interactive shell sessions and emulator lifecycle controls remain future work. Process cancellation is implemented for Gradle and terminal commands; runtime validation on a physical Windows machine is still required.
