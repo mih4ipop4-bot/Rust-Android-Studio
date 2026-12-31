@@ -137,6 +137,84 @@ impl StudioApp {
         });
     }
 
+    fn start_gradle_run(&mut self) {
+        let Some(project_root) = self.project_root.clone() else {
+            self.state.status = "Open an Android project before running.".to_owned();
+            return;
+        };
+        let wrapper = crate::tooling::gradle::wrapper_path(&project_root);
+        if !wrapper.is_file() {
+            self.state.status = "Gradle wrapper not found (gradlew.bat).".to_owned();
+            self.state.push_log(format!("Run not started: missing {}", wrapper.display()));
+            return;
+        }
+        let Some(application_id) = crate::tooling::gradle::application_id(&project_root) else {
+            self.state.status = "Could not find applicationId in app/build.gradle(.kts).".to_owned();
+            self.state.push_log("Run aborted: Android applicationId was not found.");
+            return;
+        };
+        if self.is_building {
+            return;
+        }
+
+        self.is_building = true;
+        self.state.status = "Installing Android app…".to_owned();
+        self.state.push_log(format!("> Gradle: installDebug ({})", project_root.display()));
+
+        let sender = self.event_tx.clone();
+        self.runtime.spawn(async move {
+            let mut gradle = if cfg!(target_os = "windows") {
+                let mut command = Command::new("cmd.exe");
+                command.args(["/C", "gradlew.bat", "installDebug"]);
+                command
+            } else {
+                let mut command = Command::new("./gradlew");
+                command.arg("installDebug");
+                command
+            };
+            let install = gradle.current_dir(&project_root).output().await;
+            let (success, mut details) = match install {
+                Ok(output) => {
+                    let mut details = String::from_utf8_lossy(&output.stdout).into_owned();
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    if !stderr.trim().is_empty() {
+                        if !details.is_empty() { details.push('\n'); }
+                        details.push_str(&stderr);
+                    }
+                    (output.status.success(), details)
+                }
+                Err(error) => (false, format!("Could not launch Gradle: {error}")),
+            };
+
+            let (success, message) = if success {
+                let adb_name = crate::tooling::adb::executable_name();
+                let launch = Command::new(adb_name)
+                    .args(["shell", "monkey", "-p", application_id.as_str(), "1"])
+                    .current_dir(&project_root)
+                    .output()
+                    .await;
+                match launch {
+                    Ok(output) if output.status.success() => {
+                        let stdout = String::from_utf8_lossy(&output.stdout);
+                        if !stdout.trim().is_empty() {
+                            if !details.is_empty() { details.push('\n'); }
+                            details.push_str(&stdout);
+                        }
+                        (true, format!("App installed and launch command sent.\n{details}"))
+                    }
+                    Ok(output) => {
+                        let stderr = String::from_utf8_lossy(&output.stderr);
+                        (false, format!("APK installed, but ADB could not launch {application_id}:\n{stderr}\n{details}"))
+                    }
+                    Err(error) => (false, format!("APK installed, but ADB launch failed: {error}\n{details}")),
+                }
+            } else {
+                (false, details)
+            };
+            let _ = sender.send(AppEvent::BuildFinished { success, message });
+        });
+    }
+
     fn open_project(&mut self) {
         let Some(path) = rfd::FileDialog::new().pick_folder() else {
             return;
@@ -442,7 +520,9 @@ impl eframe::App for StudioApp {
                 if ui.button("Save").clicked() { self.save_file(); }
                 if ui.button("Open Project").clicked() { self.open_project(); }
                 ui.separator();
-                let _ = ui.add_enabled(false, egui::Button::new("▶ Run"));
+                if ui.add_enabled(!self.is_building && self.project_root.is_some(), egui::Button::new("▶ Run")).clicked() {
+                    self.start_gradle_run();
+                }
                 let build_label = if self.is_building { "⚒ Building…" } else { "⚒ Build" };
                 if ui.add_enabled(!self.is_building && self.project_root.is_some(), egui::Button::new(build_label)).clicked() {
                     self.start_gradle_build();
