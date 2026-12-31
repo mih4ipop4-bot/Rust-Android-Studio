@@ -386,7 +386,7 @@ impl StudioApp {
         let sender = self.event_tx.clone();
         self.runtime.spawn(async move {
             let mut child = match Command::new(executable).arg("-avd").arg(&avd)
-                .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
                 .kill_on_drop(true).spawn() {
                 Ok(child) => child,
                 Err(error) => {
