@@ -15,7 +15,7 @@ The current workspace includes:
 - Project folder explorer with file opening and refresh.
 - Syntax highlighting and line-number gutter.
 - Resizable Project, Editor, Emulator, and Build Output panels.
-- Asynchronous Gradle `assembleDebug` execution with live stdout/stderr streaming.
+- Asynchronous Gradle `assembleDebug` execution with live stdout/stderr streaming and active-task status (without fabricated percentage progress).
 - ADB device discovery through `adb devices -l`.
 - Device selection, including visible unauthorized/offline states.
 - Run action using Gradle `installDebug` and ADB to launch the selected package.
