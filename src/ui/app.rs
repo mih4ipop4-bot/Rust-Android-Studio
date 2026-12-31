@@ -441,14 +441,40 @@ impl eframe::App for StudioApp {
                 let job = highlighted_layout(buffer.as_str(), extension.as_deref(), wrap_width);
                 ui.fonts_mut(|fonts| fonts.layout_job(job))
             };
-            let response = ui.add(
-                egui::TextEdit::multiline(&mut self.editor_text)
-                    .font(egui::TextStyle::Monospace)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(24)
-                    .layouter(&mut layouter)
-                    .lock_focus(true),
-            );
+            let line_count = self.editor_text.lines().count().max(1);
+            let mut response = None;
+            egui::ScrollArea::vertical()
+                .id_salt("source_editor_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                            for line_number in 1..=line_count {
+                                ui.add_sized(
+                                    [34.0, 18.0],
+                                    egui::Label::new(
+                                        egui::RichText::new(line_number.to_string())
+                                            .monospace()
+                                            .color(egui::Color32::from_gray(105)),
+                                    )
+                                    .selectable(false),
+                                );
+                            }
+                        });
+                        let editor_width = ui.available_width().max(300.0);
+                        let editor_response = ui.add_sized(
+                            [editor_width, (line_count.max(24) as f32) * 18.0],
+                            egui::TextEdit::multiline(&mut self.editor_text)
+                                .font(egui::TextStyle::Monospace)
+                                .desired_width(editor_width)
+                                .desired_rows(line_count.max(24))
+                                .layouter(&mut layouter)
+                                .lock_focus(true),
+                        );
+                        response = Some(editor_response);
+                    });
+                });
+            let response = response.expect("editor response is created inside the scroll area");
             if response.changed() {
                 self.is_dirty = true;
                 self.state.status = "Modified".to_owned();
