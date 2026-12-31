@@ -10,7 +10,12 @@ impl AppState {
     pub fn apply(&mut self, event: AppEvent) {
         match event {
             AppEvent::Log(message) => self.push_log(message),
-            AppEvent::BuildOutput(message) => self.push_log(message),
+            AppEvent::BuildOutput(message) => {
+                if let Some(task) = message.trim_start().strip_prefix("> Task ") {
+                    self.status = format!("Gradle: {task}");
+                }
+                self.push_log(message);
+            },
             AppEvent::TerminalOutput(_) => {},
             AppEvent::TerminalFinished(message) => { self.status = message.clone(); self.push_log(message); },
             AppEvent::Status(message) => self.status = message,
@@ -70,5 +75,16 @@ mod tests {
         });
 
         assert_eq!(state.status, "Gradle build cancelled");
+    }
+
+    #[test]
+    fn gradle_task_output_updates_status_without_fake_percentage() {
+        use crate::core::events::AppEvent;
+
+        let mut state = AppState::default();
+        state.apply(AppEvent::BuildOutput("> Task :app:compileDebugKotlin".to_owned()));
+
+        assert_eq!(state.status, "Gradle: :app:compileDebugKotlin");
+        assert_eq!(state.logs.last().map(String::as_str), Some("> Task :app:compileDebugKotlin"));
     }
 }
