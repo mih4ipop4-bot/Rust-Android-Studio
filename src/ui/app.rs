@@ -151,6 +151,7 @@ pub struct StudioApp {
     open_tabs: Vec<EditorTab>,
     active_tab: usize,
     is_building: bool,
+    build_variant: BuildVariant,
     runtime: Handle,
     bottom_tab: BottomTab,
     project_root: Option<PathBuf>,
@@ -217,6 +218,30 @@ impl LogcatFilter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BuildVariant {
+    Debug,
+    Release,
+}
+
+impl BuildVariant {
+    fn label(self) -> &'static str {
+        match self { Self::Debug => "Debug", Self::Release => "Release" }
+    }
+
+    fn suffix(self) -> &'static str {
+        match self { Self::Debug => "Debug", Self::Release => "Release" }
+    }
+
+    fn assemble_task(self) -> String {
+        format!("assemble{}", self.suffix())
+    }
+
+    fn install_task(self) -> String {
+        format!("install{}", self.suffix())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BottomTab {
     Build,
     Logcat,
@@ -243,6 +268,7 @@ impl StudioApp {
             open_tabs: vec![EditorTab { path: None, text: String::from("// Welcome to Rust Android Studio\n"), dirty: false }],
             active_tab: 0,
             is_building: false,
+            build_variant: BuildVariant::Debug,
             runtime,
             bottom_tab: BottomTab::Build,
             project_root: None,
@@ -624,27 +650,28 @@ impl StudioApp {
         }
 
         self.is_building = true;
-        self.state.status = "Gradle build running…".to_owned();
+        let task = self.build_variant.assemble_task();
+        self.state.status = format!("Gradle {task} running…");
         let (stop_tx, stop_rx) = oneshot::channel();
         self.active_process_stop_tx = Some(stop_tx);
-        self.state.push_log(format!("> Gradle: assembleDebug ({})", project_root.display()));
+        self.state.push_log(format!("> Gradle: {task} ({})", project_root.display()));
 
         let sender = self.event_tx.clone();
         self.runtime.spawn(async move {
             let mut command = if cfg!(target_os = "windows") {
                 let mut command = Command::new("cmd.exe");
-                command.args(["/C", "gradlew.bat", "assembleDebug"]);
+                command.args(["/C", "gradlew.bat", task.as_str()]);
                 command
             } else {
                 let mut command = Command::new("./gradlew");
-                command.arg("assembleDebug");
+                command.arg(task.as_str());
                 command
             };
 
             command.current_dir(&project_root);
             let result = run_command_streaming(command, sender.clone(), stop_rx).await;
             let (success, message) = match result {
-                Ok(status) => (status.success(), format!("Gradle assembleDebug exited with {status}.")),
+                Ok(status) => (status.success(), format!("Gradle {task} exited with {status}.")),
                 Err(error) => (false, error),
             };
             let _ = sender.send(AppEvent::BuildFinished { task: "Gradle build".to_owned(), success, message });
@@ -685,23 +712,24 @@ impl StudioApp {
         let (launch_stop_tx, launch_stop_rx) = oneshot::channel();
         self.active_process_stop_tx = Some(stop_tx);
         self.active_process_launch_stop_tx = Some(launch_stop_tx);
-        self.state.push_log(format!("> Gradle: installDebug ({})", project_root.display()));
+        let install_task = self.build_variant.install_task();
+        self.state.push_log(format!("> Gradle: {install_task} ({})", project_root.display()));
 
         let sender = self.event_tx.clone();
         self.runtime.spawn(async move {
             let mut gradle = if cfg!(target_os = "windows") {
                 let mut command = Command::new("cmd.exe");
-                command.args(["/C", "gradlew.bat", "installDebug"]);
+                command.args(["/C", "gradlew.bat", install_task.as_str()]);
                 command
             } else {
                 let mut command = Command::new("./gradlew");
-                command.arg("installDebug");
+                command.arg(install_task.as_str());
                 command
             };
             gradle.current_dir(&project_root).env("ANDROID_SERIAL", &selected_device);
             let install = run_command_streaming(gradle, sender.clone(), stop_rx).await;
-            let (success, mut details) = match install {
-                Ok(status) => (status.success(), format!("Gradle installDebug exited with {status}.")),
+            let (success, details) = match install {
+                Ok(status) => (status.success(), format!("Gradle {install_task} exited with {status}.")),
                 Err(error) => (false, error),
             };
 
@@ -1119,6 +1147,12 @@ impl eframe::App for StudioApp {
                 if ui.button("Save").clicked() { self.save_file(); }
                 if ui.button("Open Project").clicked() { self.open_project(); }
                 ui.separator();
+                egui::ComboBox::from_id_salt("build_variant")
+                    .selected_text(format!("{} variant", self.build_variant.label()))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.build_variant, BuildVariant::Debug, "Debug");
+                        ui.selectable_value(&mut self.build_variant, BuildVariant::Release, "Release");
+                    });
                 let has_device = self.selected_device.as_ref().is_some_and(|serial| {
                     self.adb_devices.iter().any(|device| device.serial == *serial && device.state == "device")
                 });
@@ -1327,5 +1361,23 @@ mod find_replace_tests {
         let (updated, count) = replace_all_matches("hello", "bye", "hi");
         assert_eq!(updated, "hello");
         assert_eq!(count, 0);
+    }
+}
+
+
+#[cfg(test)]
+mod build_variant_tests {
+    use super::BuildVariant;
+
+    #[test]
+    fn debug_variant_uses_debug_gradle_tasks() {
+        assert_eq!(BuildVariant::Debug.assemble_task(), "assembleDebug");
+        assert_eq!(BuildVariant::Debug.install_task(), "installDebug");
+    }
+
+    #[test]
+    fn release_variant_uses_release_gradle_tasks() {
+        assert_eq!(BuildVariant::Release.assemble_task(), "assembleRelease");
+        assert_eq!(BuildVariant::Release.install_task(), "installRelease");
     }
 }
