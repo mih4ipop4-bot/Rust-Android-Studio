@@ -44,10 +44,11 @@ async fn run_terminal_streaming(
             if stdout_sender.send(AppEvent::TerminalOutput(line)).is_err() { break; }
         }
     });
+    let stderr_sender = sender.clone();
     let stderr_task = tokio::spawn(async move {
         let mut reader = BufReader::new(stderr).lines();
         while let Ok(Some(line)) = reader.next_line().await {
-            if sender.send(AppEvent::TerminalOutput(line)).is_err() { break; }
+            if stderr_sender.send(AppEvent::TerminalOutput(line)).is_err() { break; }
         }
     });
 
