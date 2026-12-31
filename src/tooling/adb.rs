@@ -7,6 +7,36 @@ pub fn executable_name() -> &'static str {
     }
 }
 
+/// Resolves ADB from the Android SDK environment before falling back to PATH.
+pub fn executable_path() -> std::path::PathBuf {
+    let executable = executable_name();
+    for variable in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+        if let Some(sdk_root) = std::env::var_os(variable) {
+            let candidate = std::path::PathBuf::from(sdk_root)
+                .join("platform-tools")
+                .join(executable);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+
+    if cfg!(target_os = "windows") {
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            let candidate = std::path::PathBuf::from(local_app_data)
+                .join("Android")
+                .join("Sdk")
+                .join("platform-tools")
+                .join(executable);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+
+    std::path::PathBuf::from(executable)
+}
+
 /// A device reported by `adb devices -l`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdbDevice {
