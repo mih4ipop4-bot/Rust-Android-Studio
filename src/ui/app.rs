@@ -278,7 +278,7 @@ impl StudioApp {
     }
 
     fn render_unsaved_changes_dialog(&mut self, ctx: &egui::Context) {
-        let Some(action) = self.pending_action else { return; };
+        let Some(action) = self.pending_action.clone() else { return; };
         let mut open = true;
         let mut save_and_continue = false;
         let mut discard = false;
