@@ -10,4 +10,6 @@ pub enum AppEvent {
     DevicesFound { devices: Vec<crate::tooling::adb::AdbDevice>, message: String },
     LogcatLine(String),
     LogcatStopped(String),
+    AvdsFound { avds: Vec<String>, message: String },
+    EmulatorFinished(String),
 }
