@@ -154,6 +154,7 @@ pub struct StudioApp {
     terminal_lines: Vec<String>,
     is_terminal_running: bool,
     active_process_stop_tx: Option<oneshot::Sender<()>>,
+    active_process_launch_stop_tx: Option<oneshot::Sender<()>>,
     avds: Vec<String>,
     selected_avd: Option<String>,
     is_loading_avds: bool,
@@ -239,6 +240,7 @@ impl StudioApp {
             terminal_lines: Vec::new(),
             is_terminal_running: false,
             active_process_stop_tx: None,
+            active_process_launch_stop_tx: None,
             avds: Vec::new(),
             selected_avd: None,
             is_loading_avds: false,
@@ -252,6 +254,7 @@ impl StudioApp {
             if matches!(&event, AppEvent::BuildFinished { .. }) {
                 self.is_building = false;
                 self.active_process_stop_tx = None;
+                self.active_process_launch_stop_tx = None;
             }
             if let AppEvent::AvdsFound { avds, .. } = &event {
                 self.avds = avds.clone();
@@ -545,8 +548,16 @@ impl StudioApp {
     }
 
     fn stop_active_process(&mut self) {
+        let mut requested = false;
         if let Some(stop) = self.active_process_stop_tx.take() {
             let _ = stop.send(());
+            requested = true;
+        }
+        if let Some(stop) = self.active_process_launch_stop_tx.take() {
+            let _ = stop.send(());
+            requested = true;
+        }
+        if requested {
             self.state.status = "Stopping active process…".to_owned();
         }
     }
@@ -625,7 +636,9 @@ impl StudioApp {
         self.is_building = true;
         self.state.status = "Installing Android app…".to_owned();
         let (stop_tx, stop_rx) = oneshot::channel();
+        let (launch_stop_tx, launch_stop_rx) = oneshot::channel();
         self.active_process_stop_tx = Some(stop_tx);
+        self.active_process_launch_stop_tx = Some(launch_stop_tx);
         self.state.push_log(format!("> Gradle: installDebug ({})", project_root.display()));
 
         let sender = self.event_tx.clone();
@@ -648,24 +661,12 @@ impl StudioApp {
 
             let (success, message) = if success {
                 let adb_name = crate::tooling::adb::executable_path();
-                let launch = Command::new(adb_name)
-                    .args(["-s", selected_device.as_str(), "shell", "monkey", "-p", application_id.as_str(), "1"])
-                    .current_dir(&project_root)
-                    .output()
-                    .await;
-                match launch {
-                    Ok(output) if output.status.success() => {
-                        let stdout = String::from_utf8_lossy(&output.stdout);
-                        if !stdout.trim().is_empty() {
-                            if !details.is_empty() { details.push('\n'); }
-                            details.push_str(&stdout);
-                        }
-                        (true, format!("App installed and launch command sent.\n{details}"))
-                    }
-                    Ok(output) => {
-                        let stderr = String::from_utf8_lossy(&output.stderr);
-                        (false, format!("APK installed, but ADB could not launch {application_id}:\n{stderr}\n{details}"))
-                    }
+                let mut launch = Command::new(adb_name);
+                launch.args(["-s", selected_device.as_str(), "shell", "monkey", "-p", application_id.as_str(), "1"])
+                    .current_dir(&project_root);
+                match run_command_streaming(launch, sender.clone(), launch_stop_rx).await {
+                    Ok(status) if status.success() => (true, format!("App installed and launch command sent.\n{details}")),
+                    Ok(status) => (false, format!("APK installed, but ADB could not launch {application_id}: {status}\n{details}")),
                     Err(error) => (false, format!("APK installed, but ADB launch failed: {error}\n{details}")),
                 }
             } else {
