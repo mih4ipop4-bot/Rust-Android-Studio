@@ -11,8 +11,8 @@ impl AppState {
         match event {
             AppEvent::Log(message) => self.logs.push(message),
             AppEvent::Status(message) => self.status = message,
-            AppEvent::BuildFinished { success, message } => {
-                self.status = if success { "Build successful" } else { "Build failed" }.to_owned();
+            AppEvent::BuildFinished { task, success, message } => {
+                self.status = format!("{} {}", task, if success { "successful" } else { "failed" });
                 self.logs.push(message);
             },
         }
