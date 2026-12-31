@@ -112,7 +112,7 @@ impl StudioApp {
         self.state.status = "Searching for Android devices…".to_owned();
         let sender = self.event_tx.clone();
         self.runtime.spawn(async move {
-            let result = Command::new(crate::tooling::adb::executable_name())
+            let result = Command::new(crate::tooling::adb::executable_path())
                 .args(["devices", "-l"])
                 .output()
                 .await;
@@ -246,7 +246,7 @@ impl StudioApp {
             };
 
             let (success, message) = if success {
-                let adb_name = crate::tooling::adb::executable_name();
+                let adb_name = crate::tooling::adb::executable_path();
                 let launch = Command::new(adb_name)
                     .args(["-s", selected_device.as_str(), "shell", "monkey", "-p", application_id.as_str(), "1"])
                     .current_dir(&project_root)
