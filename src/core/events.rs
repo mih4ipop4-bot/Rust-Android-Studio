@@ -4,6 +4,8 @@ pub enum AppEvent {
     Log(String),
     Status(String),
     BuildOutput(String),
+    TerminalOutput(String),
+    TerminalFinished(String),
     BuildFinished { task: String, success: bool, message: String },
     DevicesFound { devices: Vec<crate::tooling::adb::AdbDevice>, message: String },
     LogcatLine(String),
