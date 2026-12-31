@@ -11,15 +11,34 @@ use crate::core::app_state::AppState;
 use crate::core::events::AppEvent;
 use crate::editor::syntax::{highlighted_layout, syntax_name_for_path};
 
+async fn terminate_child(child: &mut tokio::process::Child) {
+    #[cfg(target_os = "windows")]
+    if let Some(pid) = child.id() {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .output()
+            .await;
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = child.kill().await;
+    }
+
+    let _ = child.wait().await;
+}
+
 async fn run_terminal_streaming(
     mut command: Command,
     working_dir: PathBuf,
     sender: Sender<AppEvent>,
+    mut stop_rx: oneshot::Receiver<()>,
 ) {
     command
         .current_dir(working_dir)
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
 
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -52,23 +71,31 @@ async fn run_terminal_streaming(
         }
     });
 
-    let status = child.wait().await;
+    let status = tokio::select! {
+        status = child.wait() => match status {
+            Ok(status) => format!("Terminal command exited with {status}."),
+            Err(error) => format!("Terminal process error: {error}"),
+        },
+        _ = &mut stop_rx => {
+            terminate_child(&mut child).await;
+            "Terminal command cancelled.".to_owned()
+        }
+    };
     let _ = stdout_task.await;
     let _ = stderr_task.await;
-    let message = match status {
-        Ok(status) => format!("Terminal command exited with {status}."),
-        Err(error) => format!("Terminal process error: {error}"),
-    };
+    let message = status;
     let _ = sender.send(AppEvent::TerminalFinished(message));
 }
 
 async fn run_command_streaming(
     mut command: Command,
     sender: Sender<AppEvent>,
+    mut stop_rx: oneshot::Receiver<()>,
 ) -> Result<std::process::ExitStatus, String> {
     command
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
 
     let mut child = command.spawn().map_err(|error| format!("Could not start process: {error}"))?;
     let stdout = child.stdout.take().ok_or_else(|| "Process stdout unavailable.".to_owned())?;
@@ -88,7 +115,13 @@ async fn run_command_streaming(
         }
     });
 
-    let status = child.wait().await.map_err(|error| format!("Process wait failed: {error}"))?;
+    let status = tokio::select! {
+        status = child.wait() => status.map_err(|error| format!("Process wait failed: {error}"))?,
+        _ = &mut stop_rx => {
+            terminate_child(&mut child).await;
+            return Err("Process cancelled by user.".to_owned());
+        }
+    };
     let _ = stdout_task.await;
     let _ = stderr_task.await;
     Ok(status)
@@ -117,6 +150,7 @@ pub struct StudioApp {
     terminal_input: String,
     terminal_lines: Vec<String>,
     is_terminal_running: bool,
+    active_process_stop_tx: Option<oneshot::Sender<()>>,
 }
 
 #[derive(Debug, Clone)]
@@ -196,6 +230,7 @@ impl StudioApp {
             terminal_input: String::new(),
             terminal_lines: Vec::new(),
             is_terminal_running: false,
+            active_process_stop_tx: None,
         }
     }
 
@@ -203,6 +238,7 @@ impl StudioApp {
         while let Ok(event) = self.event_rx.try_recv() {
             if matches!(&event, AppEvent::BuildFinished { .. }) {
                 self.is_building = false;
+                self.active_process_stop_tx = None;
             }
             if let AppEvent::DevicesFound { devices, .. } = &event {
                 self.adb_devices = devices.clone();
@@ -235,7 +271,10 @@ impl StudioApp {
                         self.terminal_lines.drain(0..excess);
                     }
                 }
-                AppEvent::TerminalFinished(_) => self.is_terminal_running = false,
+                AppEvent::TerminalFinished(_) => {
+                    self.is_terminal_running = false;
+                    self.active_process_stop_tx = None;
+                },
                 _ => {}
             }
             self.state.apply(event);
@@ -308,6 +347,8 @@ impl StudioApp {
         self.terminal_input.clear();
         self.is_terminal_running = true;
         self.state.status = "Terminal command running…".to_owned();
+        let (stop_tx, stop_rx) = oneshot::channel();
+        self.active_process_stop_tx = Some(stop_tx);
 
         let mut command = if cfg!(target_os = "windows") {
             let mut command = Command::new("cmd.exe");
@@ -320,7 +361,7 @@ impl StudioApp {
         };
         let sender = self.event_tx.clone();
         self.runtime.spawn(async move {
-            run_terminal_streaming(command, project_root, sender).await;
+            run_terminal_streaming(command, project_root, sender, stop_rx).await;
         });
     }
 
@@ -414,6 +455,13 @@ impl StudioApp {
         }
     }
 
+    fn stop_active_process(&mut self) {
+        if let Some(stop) = self.active_process_stop_tx.take() {
+            let _ = stop.send(());
+            self.state.status = "Stopping active process…".to_owned();
+        }
+    }
+
     fn start_gradle_build(&mut self) {
         let Some(project_root) = self.project_root.clone() else {
             self.state.status = "Open an Android project before building.".to_owned();
@@ -431,6 +479,8 @@ impl StudioApp {
 
         self.is_building = true;
         self.state.status = "Gradle build running…".to_owned();
+        let (stop_tx, stop_rx) = oneshot::channel();
+        self.active_process_stop_tx = Some(stop_tx);
         self.state.push_log(format!("> Gradle: assembleDebug ({})", project_root.display()));
 
         let sender = self.event_tx.clone();
@@ -446,7 +496,7 @@ impl StudioApp {
             };
 
             command.current_dir(&project_root);
-            let result = run_command_streaming(command, sender.clone()).await;
+            let result = run_command_streaming(command, sender.clone(), stop_rx).await;
             let (success, message) = match result {
                 Ok(status) => (status.success(), format!("Gradle assembleDebug exited with {status}.")),
                 Err(error) => (false, error),
@@ -485,6 +535,8 @@ impl StudioApp {
 
         self.is_building = true;
         self.state.status = "Installing Android app…".to_owned();
+        let (stop_tx, stop_rx) = oneshot::channel();
+        self.active_process_stop_tx = Some(stop_tx);
         self.state.push_log(format!("> Gradle: installDebug ({})", project_root.display()));
 
         let sender = self.event_tx.clone();
@@ -499,7 +551,7 @@ impl StudioApp {
                 command
             };
             gradle.current_dir(&project_root).env("ANDROID_SERIAL", &selected_device);
-            let install = run_command_streaming(gradle, sender.clone()).await;
+            let install = run_command_streaming(gradle, sender.clone(), stop_rx).await;
             let (success, mut details) = match install {
                 Ok(status) => (status.success(), format!("Gradle installDebug exited with {status}.")),
                 Err(error) => (false, error),
@@ -925,7 +977,9 @@ impl eframe::App for StudioApp {
                 if ui.add_enabled(!self.is_building && self.project_root.is_some(), egui::Button::new(build_label)).clicked() {
                     self.start_gradle_build();
                 }
-                let _ = ui.add_enabled(false, egui::Button::new("■ Stop"));
+                if ui.add_enabled(self.is_building || self.is_terminal_running, egui::Button::new("■ Stop")).clicked() {
+                    self.stop_active_process();
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(egui::RichText::new(format!("● {}", self.state.status)).color(if self.is_building { egui::Color32::from_rgb(220, 170, 80) } else { egui::Color32::from_rgb(90, 190, 125) }));
                 });
