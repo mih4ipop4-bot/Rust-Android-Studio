@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui;
+use tokio::process::Command;
 use tokio::runtime::Handle;
 
 use crate::core::app_state::AppState;
@@ -15,6 +16,7 @@ pub struct StudioApp {
     editor_text: String,
     current_file: Option<PathBuf>,
     is_dirty: bool,
+    is_building: bool,
     runtime: Handle,
     bottom_tab: BottomTab,
     pending_action: Option<PendingAction>,
@@ -50,6 +52,7 @@ impl StudioApp {
             editor_text: String::from("// Welcome to Rust Android Studio\n"),
             current_file: None,
             is_dirty: false,
+            is_building: false,
             runtime,
             bottom_tab: BottomTab::Build,
             pending_action: None,
@@ -60,6 +63,9 @@ impl StudioApp {
 
     fn collect_background_events(&mut self) {
         while let Ok(event) = self.event_rx.try_recv() {
+            if matches!(event, AppEvent::BuildFinished { .. }) {
+                self.is_building = false;
+            }
             self.state.apply(event);
         }
     }
@@ -78,6 +84,57 @@ impl StudioApp {
         } else {
             self.new_file();
         }
+    }
+
+    fn start_gradle_build(&mut self) {
+        let Some(project_root) = self.project_root.clone() else {
+            self.state.status = "Open an Android project before building.".to_owned();
+            return;
+        };
+        let wrapper = crate::tooling::gradle::wrapper_path(&project_root);
+        if !wrapper.is_file() {
+            self.state.status = "Gradle wrapper not found (gradlew.bat).".to_owned();
+            self.state.push_log(format!("Build not started: missing {}", wrapper.display()));
+            return;
+        }
+        if self.is_building {
+            return;
+        }
+
+        self.is_building = true;
+        self.state.status = "Gradle build running…".to_owned();
+        self.state.push_log(format!("> Gradle: assembleDebug ({})", project_root.display()));
+
+        let sender = self.event_tx.clone();
+        self.runtime.spawn(async move {
+            let mut command = if cfg!(target_os = "windows") {
+                let mut command = Command::new("cmd.exe");
+                command.args(["/C", "gradlew.bat", "assembleDebug"]);
+                command
+            } else {
+                let mut command = Command::new("./gradlew");
+                command.arg("assembleDebug");
+                command
+            };
+
+            let result = command.current_dir(&project_root).output().await;
+            let (success, message) = match result {
+                Ok(output) => {
+                    let mut details = String::from_utf8_lossy(&output.stdout).into_owned();
+                    let errors = String::from_utf8_lossy(&output.stderr);
+                    if !errors.trim().is_empty() {
+                        if !details.is_empty() { details.push('\n'); }
+                        details.push_str(&errors);
+                    }
+                    if details.trim().is_empty() {
+                        details = format!("Gradle exited with {}.", output.status);
+                    }
+                    (output.status.success(), details)
+                }
+                Err(error) => (false, format!("Could not launch Gradle: {error}")),
+            };
+            let _ = sender.send(AppEvent::BuildFinished { success, message });
+        });
     }
 
     fn open_project(&mut self) {
@@ -386,7 +443,10 @@ impl eframe::App for StudioApp {
                 if ui.button("Open Project").clicked() { self.open_project(); }
                 ui.separator();
                 let _ = ui.add_enabled(false, egui::Button::new("▶ Run"));
-                let _ = ui.add_enabled(false, egui::Button::new("⚒ Build"));
+                let build_label = if self.is_building { "⚒ Building…" } else { "⚒ Build" };
+                if ui.add_enabled(!self.is_building && self.project_root.is_some(), egui::Button::new(build_label)).clicked() {
+                    self.start_gradle_build();
+                }
                 let _ = ui.add_enabled(false, egui::Button::new("■ Stop"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(egui::RichText::new("● Ready").color(egui::Color32::from_rgb(90, 190, 125)));
