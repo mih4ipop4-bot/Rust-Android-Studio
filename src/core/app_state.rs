@@ -20,6 +20,7 @@ impl AppState {
             AppEvent::TerminalFinished(message) => { self.status = message.clone(); self.push_log(message); },
             AppEvent::Status(message) => self.status = message,
             AppEvent::DevicesFound { message, .. } => self.push_log(message),
+            AppEvent::DeviceInfoFound { message, .. } => self.push_log(message),
             AppEvent::AvdsFound { message, .. } => self.push_log(message),
             AppEvent::EmulatorFinished(message) => { self.status = message.clone(); self.push_log(message); },
             AppEvent::LogcatLine(_) => {},
