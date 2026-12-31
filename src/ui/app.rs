@@ -2,7 +2,9 @@ use std::path::PathBuf;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui;
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
+use tokio::sync::oneshot;
 use tokio::runtime::Handle;
 
 use crate::core::app_state::AppState;
@@ -25,6 +27,10 @@ pub struct StudioApp {
     adb_devices: Vec<crate::tooling::adb::AdbDevice>,
     selected_device: Option<String>,
     is_discovering_devices: bool,
+    logcat_lines: Vec<String>,
+    logcat_filter: LogcatFilter,
+    logcat_stop_tx: Option<oneshot::Sender<()>>,
+    is_logcat_running: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -32,6 +38,39 @@ enum PendingAction {
     NewFile,
     OpenFile,
     OpenProjectFile(PathBuf),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LogcatFilter {
+    All,
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+impl LogcatFilter {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Debug => "Debug",
+            Self::Info => "Info",
+            Self::Warn => "Warn",
+            Self::Error => "Error",
+        }
+    }
+
+    fn matches(self, line: &str) -> bool {
+        if self == Self::All { return true; }
+        let upper = line.to_ascii_uppercase();
+        match self {
+            Self::All => true,
+            Self::Debug => upper.contains("/D") || upper.contains(" D "),
+            Self::Info => upper.contains("/I") || upper.contains(" I "),
+            Self::Warn => upper.contains("/W") || upper.contains(" W "),
+            Self::Error => upper.contains("/E") || upper.contains(" E "),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +103,10 @@ impl StudioApp {
             adb_devices: Vec::new(),
             selected_device: None,
             is_discovering_devices: false,
+            logcat_lines: Vec::new(),
+            logcat_filter: LogcatFilter::All,
+            logcat_stop_tx: None,
+            is_logcat_running: false,
         }
     }
 
@@ -135,6 +178,96 @@ impl StudioApp {
             };
             let _ = sender.send(AppEvent::DevicesFound { devices, message });
         });
+    }
+
+    fn start_logcat(&mut self) {
+        if self.is_logcat_running {
+            return;
+        }
+        let Some(serial) = self.selected_device.clone() else {
+            self.state.status = "Select an authorized Android device for Logcat.".to_owned();
+            return;
+        };
+        if !self.adb_devices.iter().any(|device| device.serial == serial && device.state == "device") {
+            self.state.status = "Selected device is not connected or authorized.".to_owned();
+            return;
+        }
+
+        let (stop_tx, mut stop_rx) = oneshot::channel();
+        self.logcat_stop_tx = Some(stop_tx);
+        self.is_logcat_running = true;
+        self.logcat_lines.clear();
+        self.state.status = format!("Logcat connected: {serial}");
+        self.state.push_log(format!("Starting Logcat for {serial}"));
+
+        let sender = self.event_tx.clone();
+        let adb = crate::tooling::adb::executable_path();
+        self.runtime.spawn(async move {
+            let spawn = Command::new(adb)
+                .args(["-s", serial.as_str(), "logcat", "-v", "time"])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .spawn();
+
+            let mut child = match spawn {
+                Ok(child) => child,
+                Err(error) => {
+                    let _ = sender.send(AppEvent::LogcatStopped(format!("Could not start Logcat: {error}")));
+                    return;
+                }
+            };
+
+            let Some(stdout) = child.stdout.take() else {
+                let _ = sender.send(AppEvent::LogcatStopped("ADB Logcat stdout unavailable.".to_owned()));
+                return;
+            };
+            let Some(stderr) = child.stderr.take() else {
+                let _ = sender.send(AppEvent::LogcatStopped("ADB Logcat stderr unavailable.".to_owned()));
+                return;
+            };
+
+            let stdout_sender = sender.clone();
+            let stdout_task = tokio::spawn(async move {
+                let mut reader = BufReader::new(stdout).lines();
+                loop {
+                    match reader.next_line().await {
+                        Ok(Some(line)) => {
+                            if stdout_sender.send(AppEvent::LogcatLine(line)).is_err() { break; }
+                        }
+                        Ok(None) | Err(_) => break,
+                    }
+                }
+            });
+            let stderr_sender = sender.clone();
+            let stderr_task = tokio::spawn(async move {
+                let mut reader = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    let _ = stderr_sender.send(AppEvent::LogcatLine(format!("[ADB] {line}")));
+                }
+            });
+
+            tokio::select! {
+                _ = &mut stop_rx => {
+                    let _ = child.kill().await;
+                }
+                status = child.wait() => {
+                    if let Err(error) = status {
+                        let _ = sender.send(AppEvent::LogcatLine(format!("[ADB] Logcat process error: {error}")));
+                    }
+                }
+            }
+
+            stdout_task.abort();
+            stderr_task.abort();
+            let _ = sender.send(AppEvent::LogcatStopped("Logcat stopped.".to_owned()));
+        });
+    }
+
+    fn stop_logcat(&mut self) {
+        if let Some(stop) = self.logcat_stop_tx.take() {
+            let _ = stop.send(());
+        }
     }
 
     fn start_gradle_build(&mut self) {
@@ -574,7 +707,31 @@ impl StudioApp {
                         });
                     }
                     BottomTab::Logcat => {
-                        ui.label("Logcat is waiting for an Android device connection.");
+                        ui.horizontal(|ui| {
+                            let device_label = self.selected_device.as_deref().unwrap_or("No device selected");
+                            ui.label(format!("Device: {device_label}"));
+                            if self.is_logcat_running {
+                                if ui.button("■ Stop").clicked() { self.stop_logcat(); }
+                            } else if ui.add_enabled(self.selected_device.is_some(), egui::Button::new("▶ Start")).clicked() {
+                                self.start_logcat();
+                            }
+                            if ui.small_button("Clear").clicked() { self.logcat_lines.clear(); }
+                        });
+                        ui.horizontal(|ui| {
+                            for filter in [LogcatFilter::All, LogcatFilter::Debug, LogcatFilter::Info, LogcatFilter::Warn, LogcatFilter::Error] {
+                                if ui.selectable_label(self.logcat_filter == filter, filter.label()).clicked() {
+                                    self.logcat_filter = filter;
+                                }
+                            }
+                        });
+                        ui.separator();
+                        egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+                            for line in &self.logcat_lines {
+                                if self.logcat_filter.matches(line) {
+                                    ui.monospace(line);
+                                }
+                            }
+                        });
                     }
                     BottomTab::Terminal => {
                         ui.label("Terminal integration is planned for a later stage.");
