@@ -146,6 +146,8 @@ pub struct StudioApp {
     adb_devices: Vec<crate::tooling::adb::AdbDevice>,
     selected_device: Option<String>,
     is_discovering_devices: bool,
+    device_info: Option<(String, String)>,
+    is_loading_device_info: bool,
     logcat_lines: Vec<String>,
     logcat_filter: LogcatFilter,
     logcat_stop_tx: Option<oneshot::Sender<()>>,
@@ -232,6 +234,8 @@ impl StudioApp {
             adb_devices: Vec::new(),
             selected_device: None,
             is_discovering_devices: false,
+            device_info: None,
+            is_loading_device_info: false,
             logcat_lines: Vec::new(),
             logcat_filter: LogcatFilter::All,
             logcat_stop_tx: None,
@@ -262,6 +266,10 @@ impl StudioApp {
                 if !self.selected_avd.as_ref().is_some_and(|name| self.avds.contains(name)) {
                     self.selected_avd = self.avds.first().cloned();
                 }
+            }
+            if let AppEvent::DeviceInfoFound { serial, info, .. } = &event {
+                self.device_info = Some((serial.clone(), info.clone()));
+                self.is_loading_device_info = false;
             }
             if let AppEvent::DevicesFound { devices, .. } = &event {
                 self.adb_devices = devices.clone();
@@ -354,6 +362,48 @@ impl StudioApp {
                 Err(error) => (Vec::new(), format!("Could not launch ADB: {error}")),
             };
             let _ = sender.send(AppEvent::DevicesFound { devices, message });
+        });
+    }
+
+    fn refresh_device_info(&mut self) {
+        if self.is_loading_device_info { return; }
+        let Some(serial) = self.selected_device.clone() else {
+            self.state.status = "Select a connected Android device first.".to_owned();
+            return;
+        };
+        if !self.adb_devices.iter().any(|device| device.serial == serial && device.state == "device") {
+            self.state.status = "Device information requires an authorized device.".to_owned();
+            return;
+        }
+        self.is_loading_device_info = true;
+        let sender = self.event_tx.clone();
+        let adb = crate::tooling::adb::executable_path();
+        self.runtime.spawn(async move {
+            let result = Command::new(adb)
+                .args(["-s", serial.as_str(), "shell", "getprop"])
+                .output().await;
+            let (info, message) = match result {
+                Ok(output) if output.status.success() => {
+                    let props = String::from_utf8_lossy(&output.stdout);
+                    let read = |key: &str| -> String {
+                        props.lines().find_map(|line| {
+                            let (name, value) = line.split_once(": ")?;
+                            if name.trim().trim_start_matches('[').trim_end_matches(']') == key {
+                                Some(value.trim().trim_start_matches('[').trim_end_matches(']').to_owned())
+                            } else { None }
+                        }).unwrap_or_else(|| "Unknown".to_owned())
+                    };
+                    let model = read("ro.product.model");
+                    let manufacturer = read("ro.product.manufacturer");
+                    let android = read("ro.build.version.release");
+                    let sdk = read("ro.build.version.sdk");
+                    let info = format!("Device: {manufacturer} {model}\nAndroid: {android} (API {sdk})");
+                    (info, format!("ADB: device information received for {serial}."))
+                }
+                Ok(output) => (String::new(), format!("ADB getprop failed: {}", String::from_utf8_lossy(&output.stderr))),
+                Err(error) => (String::new(), format!("Could not read device information: {error}")),
+            };
+            let _ = sender.send(AppEvent::DeviceInfoFound { serial, info, message });
         });
     }
 
@@ -889,6 +939,15 @@ impl StudioApp {
                 }
             });
         self.selected_device = if selected.is_empty() { None } else { Some(selected) };
+        let current_serial = self.selected_device.clone();
+        if ui.add_enabled(current_serial.is_some() && !self.is_loading_device_info, egui::Button::new(if self.is_loading_device_info { "Reading…" } else { "Device info" })).clicked() {
+            self.refresh_device_info();
+        }
+        if let Some((serial, info)) = &self.device_info {
+            if current_serial.as_deref() == Some(serial.as_str()) {
+                ui.label(egui::RichText::new(info).small());
+            }
+        }
         for device in &devices {
             let color = if device.state == "device" { egui::Color32::from_rgb(90, 190, 125) } else { egui::Color32::from_rgb(220, 160, 70) };
             ui.horizontal(|ui| {
