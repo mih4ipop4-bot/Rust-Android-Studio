@@ -11,6 +11,56 @@ use crate::core::app_state::AppState;
 use crate::core::events::AppEvent;
 use crate::editor::syntax::{highlighted_layout, syntax_name_for_path};
 
+async fn run_terminal_streaming(
+    mut command: Command,
+    working_dir: PathBuf,
+    sender: Sender<AppEvent>,
+) {
+    command
+        .current_dir(working_dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = sender.send(AppEvent::TerminalFinished(format!("Terminal failed to start: {error}")));
+            return;
+        }
+    };
+    let Some(stdout) = child.stdout.take() else {
+        let _ = sender.send(AppEvent::TerminalFinished("Terminal stdout unavailable.".to_owned()));
+        return;
+    };
+    let Some(stderr) = child.stderr.take() else {
+        let _ = sender.send(AppEvent::TerminalFinished("Terminal stderr unavailable.".to_owned()));
+        return;
+    };
+
+    let stdout_sender = sender.clone();
+    let stdout_task = tokio::spawn(async move {
+        let mut reader = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = reader.next_line().await {
+            if stdout_sender.send(AppEvent::TerminalOutput(line)).is_err() { break; }
+        }
+    });
+    let stderr_task = tokio::spawn(async move {
+        let mut reader = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = reader.next_line().await {
+            if sender.send(AppEvent::TerminalOutput(line)).is_err() { break; }
+        }
+    });
+
+    let status = child.wait().await;
+    let _ = stdout_task.await;
+    let _ = stderr_task.await;
+    let message = match status {
+        Ok(status) => format!("Terminal command exited with {status}."),
+        Err(error) => format!("Terminal process error: {error}"),
+    };
+    let _ = sender.send(AppEvent::TerminalFinished(message));
+}
+
 async fn run_command_streaming(
     mut command: Command,
     sender: Sender<AppEvent>,
@@ -63,6 +113,9 @@ pub struct StudioApp {
     logcat_filter: LogcatFilter,
     logcat_stop_tx: Option<oneshot::Sender<()>>,
     is_logcat_running: bool,
+    terminal_input: String,
+    terminal_lines: Vec<String>,
+    is_terminal_running: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -139,6 +192,9 @@ impl StudioApp {
             logcat_filter: LogcatFilter::All,
             logcat_stop_tx: None,
             is_logcat_running: false,
+            terminal_input: String::new(),
+            terminal_lines: Vec::new(),
+            is_terminal_running: false,
         }
     }
 
@@ -171,6 +227,14 @@ impl StudioApp {
                     self.is_logcat_running = false;
                     self.logcat_stop_tx = None;
                 }
+                AppEvent::TerminalOutput(line) => {
+                    self.terminal_lines.push(line.clone());
+                    if self.terminal_lines.len() > 2000 {
+                        let excess = self.terminal_lines.len() - 2000;
+                        self.terminal_lines.drain(0..excess);
+                    }
+                }
+                AppEvent::TerminalFinished(_) => self.is_terminal_running = false,
                 _ => {}
             }
             self.state.apply(event);
@@ -223,6 +287,39 @@ impl StudioApp {
                 Err(error) => (Vec::new(), format!("Could not launch ADB: {error}")),
             };
             let _ = sender.send(AppEvent::DevicesFound { devices, message });
+        });
+    }
+
+    fn run_terminal_command(&mut self) {
+        if self.is_terminal_running {
+            return;
+        }
+        let command_text = self.terminal_input.trim().to_owned();
+        if command_text.is_empty() {
+            return;
+        }
+        let Some(project_root) = self.project_root.clone() else {
+            self.terminal_lines.push("Open a project before running terminal commands.".to_owned());
+            return;
+        };
+
+        self.terminal_lines.push(format!("> {command_text}"));
+        self.terminal_input.clear();
+        self.is_terminal_running = true;
+        self.state.status = "Terminal command running…".to_owned();
+
+        let mut command = if cfg!(target_os = "windows") {
+            let mut command = Command::new("cmd.exe");
+            command.args(["/C", command_text.as_str()]);
+            command
+        } else {
+            let mut command = Command::new("sh");
+            command.args(["-c", command_text.as_str()]);
+            command
+        };
+        let sender = self.event_tx.clone();
+        self.runtime.spawn(async move {
+            run_terminal_streaming(command, project_root, sender).await;
         });
     }
 
@@ -763,7 +860,32 @@ impl StudioApp {
                         });
                     }
                     BottomTab::Terminal => {
-                        ui.label("Terminal integration is planned for a later stage.");
+                        let mut execute = false;
+                        ui.horizontal(|ui| {
+                            ui.label("Project terminal");
+                            ui.add_enabled_ui(!self.is_terminal_running, |ui| {
+                                let response = ui.add(
+                                    egui::TextEdit::singleline(&mut self.terminal_input)
+                                        .desired_width(ui.available_width() - 70.0)
+                                        .hint_text("Enter a command…"),
+                                );
+                                if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                                    execute = true;
+                                }
+                                if ui.button(if self.is_terminal_running { "Running…" } else { "Run" }).clicked() {
+                                    execute = true;
+                                }
+                            });
+                        });
+                        if execute {
+                            self.run_terminal_command();
+                        }
+                        ui.separator();
+                        egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+                            for line in &self.terminal_lines {
+                                ui.monospace(line);
+                            }
+                        });
                     }
                 }
             });
