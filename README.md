@@ -17,6 +17,7 @@ The current workspace includes:
 - Resizable Project, Editor, Emulator, and Build Output panels.
 - Asynchronous Gradle `assembleDebug` execution with live stdout/stderr streaming and active-task status (without fabricated percentage progress).
 - ADB device discovery through `adb devices -l`.
+- Android Virtual Device discovery through `emulator -list-avds`, with asynchronous Start/Stop controls and Windows process-tree termination.
 - Device selection, including visible unauthorized/offline states.
 - Run action using Gradle `installDebug` and ADB to launch the selected package.
 - Live ADB Logcat stream with Start/Stop controls and All, Debug, Info, Warn, and Error filters.
@@ -45,7 +46,7 @@ ADB is resolved from `ANDROID_HOME` or `ANDROID_SDK_ROOT`, then the standard Win
 cargo run
 ```
 
-Open an Android project folder. In the Emulator panel, press **Refresh** to discover connected devices. Select an authorized device (state `device`), then use **Build** or **Run**.
+Open an Android project folder. In the Emulator panel, refresh the AVD list and start a configured virtual device, or refresh ADB to discover connected devices. Select an authorized device (state `device`), then use **Build** or **Run**.
 
 ## Verify
 
@@ -62,10 +63,10 @@ GitHub Actions runs the checks on Windows for pushes and pull requests to `main`
 - `core`: application events and shared state
 - `editor`: Ropey document buffer and Syntect syntax highlighting
 - `tooling`: Gradle and ADB process integration
-- `emulator`: emulator lifecycle boundary
+- `emulator`: Android SDK executable resolution, AVD discovery, and emulator process lifecycle
 
 The UI does not wait synchronously for external build/device processes. Tooling work runs on Tokio and reports events through channels.
 
 ## Not implemented yet
 
-Persistent interactive shell sessions and emulator lifecycle controls remain future work. Process cancellation is implemented for Gradle and terminal commands; runtime validation on a physical Windows machine is still required.
+Persistent interactive shell sessions and advanced emulator configuration remain future work. Emulator startup/stop and ADB integration are implemented; runtime validation on a physical Windows machine is still required.
