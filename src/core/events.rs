@@ -3,5 +3,5 @@
 pub enum AppEvent {
     Log(String),
     Status(String),
-    BuildFinished { success: bool, message: String },
+    BuildFinished { task: String, success: bool, message: String },
 }
