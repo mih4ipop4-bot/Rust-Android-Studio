@@ -37,6 +37,26 @@ pub fn executable_path() -> std::path::PathBuf {
     std::path::PathBuf::from(executable)
 }
 
+
+/// Extracts a concise device summary from the output of `adb shell getprop`.
+pub fn parse_device_info(output: &str) -> String {
+    let read = |key: &str| -> String {
+        output.lines().find_map(|line| {
+            let (name, value) = line.split_once(": ")?;
+            if name.trim().trim_start_matches('[').trim_end_matches(']') == key {
+                Some(value.trim().trim_start_matches('[').trim_end_matches(']').to_owned())
+            } else {
+                None
+            }
+        }).filter(|value| !value.is_empty()).unwrap_or_else(|| "Unknown".to_owned())
+    };
+    let model = read("ro.product.model");
+    let manufacturer = read("ro.product.manufacturer");
+    let android = read("ro.build.version.release");
+    let sdk = read("ro.build.version.sdk");
+    format!("Device: {manufacturer} {model}\\nAndroid: {android} (API {sdk})")
+}
+
 /// A device reported by `adb devices -l`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdbDevice {
@@ -65,7 +85,7 @@ pub fn parse_devices(output: &str) -> Vec<AdbDevice> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AdbDevice, parse_devices};
+    use super::{AdbDevice, parse_device_info, parse_devices};
 
     #[test]
     fn parses_connected_and_unauthorized_devices() {
