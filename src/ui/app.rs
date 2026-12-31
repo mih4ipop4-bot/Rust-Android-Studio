@@ -385,19 +385,7 @@ impl StudioApp {
             let (info, message) = match result {
                 Ok(output) if output.status.success() => {
                     let props = String::from_utf8_lossy(&output.stdout);
-                    let read = |key: &str| -> String {
-                        props.lines().find_map(|line| {
-                            let (name, value) = line.split_once(": ")?;
-                            if name.trim().trim_start_matches('[').trim_end_matches(']') == key {
-                                Some(value.trim().trim_start_matches('[').trim_end_matches(']').to_owned())
-                            } else { None }
-                        }).unwrap_or_else(|| "Unknown".to_owned())
-                    };
-                    let model = read("ro.product.model");
-                    let manufacturer = read("ro.product.manufacturer");
-                    let android = read("ro.build.version.release");
-                    let sdk = read("ro.build.version.sdk");
-                    let info = format!("Device: {manufacturer} {model}\nAndroid: {android} (API {sdk})");
+                    let info = crate::tooling::adb::parse_device_info(&props);
                     (info, format!("ADB: device information received for {serial}."))
                 }
                 Ok(output) => (String::new(), format!("ADB getprop failed: {}", String::from_utf8_lossy(&output.stderr))),
