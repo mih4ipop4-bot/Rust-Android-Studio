@@ -17,6 +17,13 @@ pub struct StudioApp {
     is_dirty: bool,
     runtime: Handle,
     bottom_tab: BottomTab,
+    pending_action: Option<PendingAction>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingAction {
+    NewFile,
+    OpenFile,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,12 +49,29 @@ impl StudioApp {
             is_dirty: false,
             runtime,
             bottom_tab: BottomTab::Build,
+            pending_action: None,
         }
     }
 
     fn collect_background_events(&mut self) {
         while let Ok(event) = self.event_rx.try_recv() {
             self.state.apply(event);
+        }
+    }
+
+    fn request_open_file(&mut self) {
+        if self.is_dirty {
+            self.pending_action = Some(PendingAction::OpenFile);
+        } else {
+            self.open_file();
+        }
+    }
+
+    fn request_new_file(&mut self) {
+        if self.is_dirty {
+            self.pending_action = Some(PendingAction::NewFile);
+        } else {
+            self.new_file();
         }
     }
 
@@ -160,6 +184,47 @@ impl StudioApp {
         });
     }
 
+    fn render_unsaved_changes_dialog(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.pending_action else { return; };
+        let mut open = true;
+        let mut save_and_continue = false;
+        let mut discard = false;
+        let mut cancel = false;
+
+        egui::Window::new("Unsaved changes")
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label("This file has unsaved changes. Save them before continuing?");
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() { save_and_continue = true; }
+                    if ui.button("Discard").clicked() { discard = true; }
+                    if ui.button("Cancel").clicked() { cancel = true; }
+                });
+            });
+
+        if save_and_continue {
+            self.save_file();
+            if !self.is_dirty {
+                self.pending_action = None;
+                self.perform_pending_action(action);
+            }
+        } else if discard {
+            self.pending_action = None;
+            self.perform_pending_action(action);
+        } else if cancel || !open {
+            self.pending_action = None;
+        }
+    }
+
+    fn perform_pending_action(&mut self, action: PendingAction) {
+        match action {
+            PendingAction::NewFile => self.new_file(),
+            PendingAction::OpenFile => self.open_file(),
+        }
+    }
+
     fn render_bottom_panel(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::bottom("bottom_tools")
             .resizable(true)
@@ -211,7 +276,7 @@ impl eframe::App for StudioApp {
         let open_shortcut = ctx.input(|input| input.key_pressed(egui::Key::O) && input.modifiers.ctrl);
         let save_shortcut = ctx.input(|input| input.key_pressed(egui::Key::S) && input.modifiers.ctrl);
         if open_shortcut {
-            self.open_file();
+            self.request_open_file();
         }
         if save_shortcut {
             self.save_file();
@@ -221,8 +286,8 @@ impl eframe::App for StudioApp {
             ui.horizontal(|ui| {
                 ui.heading("🦀 RustDroid IDE");
                 ui.separator();
-                if ui.button("New").clicked() { self.new_file(); }
-                if ui.button("Open").clicked() { self.open_file(); }
+                if ui.button("New").clicked() { self.request_new_file(); }
+                if ui.button("Open").clicked() { self.request_open_file(); }
                 if ui.button("Save").clicked() { self.save_file(); }
                 ui.separator();
                 let _ = ui.add_enabled(false, egui::Button::new("▶ Run"));
@@ -285,6 +350,8 @@ impl eframe::App for StudioApp {
                 self.state.status = "Modified".to_owned();
             }
         });
+
+        self.render_unsaved_changes_dialog(ctx);
 
         let _ = (&self.event_tx, &self.runtime);
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
