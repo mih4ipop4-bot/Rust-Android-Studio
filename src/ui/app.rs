@@ -211,7 +211,7 @@ impl StudioApp {
             } else {
                 (false, details)
             };
-            let _ = sender.send(AppEvent::BuildFinished { success, message });
+            let _ = sender.send(AppEvent::BuildFinished { task: "Gradle build".to_owned(), success, message });
         });
     }
 
