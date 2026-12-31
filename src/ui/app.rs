@@ -22,10 +22,11 @@ pub struct StudioApp {
     project_entries: Vec<(PathBuf, usize, bool)>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 enum PendingAction {
     NewFile,
     OpenFile,
+    OpenProjectFile(PathBuf),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,7 +238,7 @@ impl StudioApp {
             });
             if let Some(path) = selected_file {
                 if self.is_dirty {
-                    self.state.status = "Save or discard current changes before opening another file.".to_owned();
+                    self.pending_action = Some(PendingAction::OpenProjectFile(path));
                 } else {
                     self.load_project_file(path);
                 }
@@ -314,6 +315,7 @@ impl StudioApp {
         match action {
             PendingAction::NewFile => self.new_file(),
             PendingAction::OpenFile => self.open_file(),
+            PendingAction::OpenProjectFile(path) => self.load_project_file(path),
         }
     }
 
