@@ -439,7 +439,7 @@ impl eframe::App for StudioApp {
                 .map(str::to_owned);
             let mut layouter = move |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
                 let job = highlighted_layout(buffer.as_str(), extension.as_deref(), wrap_width);
-                ui.fonts_mut(|fonts| fonts.layout_job(job))
+                ui.fonts(|fonts| fonts.layout_job(job))
             };
             let line_count = self.editor_text.lines().count().max(1);
             let mut editor_changed = false;
