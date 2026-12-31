@@ -606,16 +606,19 @@ impl eframe::App for StudioApp {
                 if ui.button("Save").clicked() { self.save_file(); }
                 if ui.button("Open Project").clicked() { self.open_project(); }
                 ui.separator();
-                if ui.add_enabled(!self.is_building && self.project_root.is_some(), egui::Button::new("▶ Run")).clicked() {
+                if ui.add_enabled(!self.is_building && self.project_root.is_some() && has_device, egui::Button::new("▶ Run")).clicked() {
                     self.start_gradle_run();
                 }
-                let build_label = if self.is_building { "⚒ Building…" } else { "⚒ Build" };
+                let build_label = if self.is_building { "⚒ Working…" } else { "⚒ Build" };
                 if ui.add_enabled(!self.is_building && self.project_root.is_some(), egui::Button::new(build_label)).clicked() {
                     self.start_gradle_build();
                 }
+                let has_device = self.selected_device.as_ref().is_some_and(|serial| {
+                    self.adb_devices.iter().any(|device| device.serial == *serial && device.state == "device")
+                });
                 let _ = ui.add_enabled(false, egui::Button::new("■ Stop"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new("● Ready").color(egui::Color32::from_rgb(90, 190, 125)));
+                    ui.label(egui::RichText::new(format!("● {}", self.state.status)).color(if self.is_building { egui::Color32::from_rgb(220, 170, 80) } else { egui::Color32::from_rgb(90, 190, 125) }));
                 });
             });
         });
