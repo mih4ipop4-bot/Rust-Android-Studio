@@ -10,6 +10,7 @@ impl AppState {
     pub fn apply(&mut self, event: AppEvent) {
         match event {
             AppEvent::Log(message) => self.logs.push(message),
+            AppEvent::BuildOutput(message) => self.logs.push(message),
             AppEvent::Status(message) => self.status = message,
             AppEvent::DevicesFound { message, .. } => self.logs.push(message),
             AppEvent::LogcatLine(_) => {},
