@@ -437,8 +437,8 @@ impl eframe::App for StudioApp {
                 .and_then(|path| path.extension())
                 .and_then(|extension| extension.to_str())
                 .map(str::to_owned);
-            let mut layouter = move |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
-                let job = highlighted_layout(buffer.as_str(), extension.as_deref(), wrap_width);
+            let mut layouter = move |ui: &egui::Ui, text: &str, wrap_width: f32| {
+                let job = highlighted_layout(text, extension.as_deref(), wrap_width);
                 ui.fonts(|fonts| fonts.layout_job(job))
             };
             let line_count = self.editor_text.split('\n').count().max(1);
