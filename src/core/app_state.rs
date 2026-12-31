@@ -18,7 +18,14 @@ impl AppState {
             AppEvent::LogcatLine(_) => {},
             AppEvent::LogcatStopped(message) => { self.status = message.clone(); self.push_log(message); },
             AppEvent::BuildFinished { task, success, message } => {
-                self.status = format!("{} {}", task, if success { "successful" } else { "failed" });
+                let outcome = if message.contains("cancelled by user") {
+                    "cancelled"
+                } else if success {
+                    "successful"
+                } else {
+                    "failed"
+                };
+                self.status = format!("{task} {outcome}");
                 self.push_log(message);
             },
         }
@@ -49,5 +56,19 @@ mod tests {
         assert_eq!(state.logs.len(), 5000);
         assert_eq!(state.logs.first().map(String::as_str), Some("line 100"));
         assert_eq!(state.logs.last().map(String::as_str), Some("line 5099"));
+    }
+ 
+    #[test]
+    fn cancelled_build_is_not_reported_as_failed() {
+        use crate::core::events::AppEvent;
+
+        let mut state = AppState::default();
+        state.apply(AppEvent::BuildFinished {
+            task: "Gradle build".to_owned(),
+            success: false,
+            message: "Process cancelled by user.".to_owned(),
+        });
+
+        assert_eq!(state.status, "Gradle build cancelled");
     }
 }
