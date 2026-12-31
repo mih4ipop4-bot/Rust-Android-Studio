@@ -54,7 +54,7 @@ pub fn parse_device_info(output: &str) -> String {
     let manufacturer = read("ro.product.manufacturer");
     let android = read("ro.build.version.release");
     let sdk = read("ro.build.version.sdk");
-    format!("Device: {manufacturer} {model}\\nAndroid: {android} (API {sdk})")
+    format!("Device: {manufacturer} {model}\nAndroid: {android} (API {sdk})")
 }
 
 /// A device reported by `adb devices -l`.
@@ -104,6 +104,23 @@ mod tests {
                     state: "unauthorized".to_owned(),
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn parses_android_device_properties() {
+        let properties = "[ro.product.model]: [Pixel 8]\n[ro.product.manufacturer]: [Google]\n[ro.build.version.release]: [15]\n[ro.build.version.sdk]: [35]\n";
+        assert_eq!(
+            parse_device_info(properties),
+            "Device: Google Pixel 8\nAndroid: 15 (API 35)"
+        );
+    }
+
+    #[test]
+    fn missing_device_properties_are_reported_as_unknown() {
+        assert_eq!(
+            parse_device_info(""),
+            "Device: Unknown Unknown\nAndroid: Unknown (API Unknown)"
         );
     }
 
