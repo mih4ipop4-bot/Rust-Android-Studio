@@ -25,7 +25,8 @@ fn main() -> Result<()> {
                 runtime_handle.clone(),
             )))
         }),
-    )?;
+    )
+    .map_err(|error| anyhow::anyhow!("Failed to launch Rust Android Studio: {error:?}"))?;
 
     Ok(())
 }
