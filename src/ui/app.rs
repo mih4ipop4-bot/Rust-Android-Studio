@@ -11,6 +11,14 @@ use crate::core::app_state::AppState;
 use crate::core::events::AppEvent;
 use crate::editor::syntax::{highlighted_layout, syntax_name_for_path};
 
+fn replace_all_matches(text: &str, query: &str, replacement: &str) -> (String, usize) {
+    if query.is_empty() {
+        return (text.to_owned(), 0);
+    }
+    let count = text.matches(query).count();
+    (text.replace(query, replacement), count)
+}
+
 async fn terminate_child(child: &mut tokio::process::Child) {
     #[cfg(target_os = "windows")]
     if let Some(pid) = child.id() {
@@ -131,6 +139,9 @@ async fn run_command_streaming(
 }
 
 pub struct StudioApp {
+    show_find_replace: bool,
+    find_query: String,
+    replace_query: String,
     state: AppState,
     event_tx: Sender<AppEvent>,
     event_rx: Receiver<AppEvent>,
@@ -220,6 +231,9 @@ impl StudioApp {
         state.push_log("Rust Android Studio — editor workspace initialized.");
 
         Self {
+            show_find_replace: false,
+            find_query: String::new(),
+            replace_query: String::new(),
             state,
             event_tx,
             event_rx,
@@ -1085,11 +1099,15 @@ impl eframe::App for StudioApp {
 
         let open_shortcut = ctx.input(|input| input.key_pressed(egui::Key::O) && input.modifiers.ctrl);
         let save_shortcut = ctx.input(|input| input.key_pressed(egui::Key::S) && input.modifiers.ctrl);
+        let find_shortcut = ctx.input(|input| input.key_pressed(egui::Key::F) && input.modifiers.ctrl);
         if open_shortcut {
             self.request_open_file();
         }
         if save_shortcut {
             self.save_file();
+        }
+        if find_shortcut {
+            self.show_find_replace = !self.show_find_replace;
         }
 
         egui::TopBottomPanel::top("main_toolbar").show(ctx, |ui| {
@@ -1176,12 +1194,35 @@ impl eframe::App for StudioApp {
                     ui.label(egui::RichText::new("●").color(egui::Color32::from_rgb(230, 170, 70)));
                 }
                 ui.separator();
+                if ui.button("Find / Replace").clicked() { self.show_find_replace = !self.show_find_replace; }
                 let syntax = self.current_file.as_deref()
                     .and_then(syntax_name_for_path)
                     .unwrap_or_else(|| "Plain text".to_owned());
                 ui.label(format!("Syntax: {syntax}"));
             });
             ui.separator();
+            if self.show_find_replace {
+                let mut replace_requested = false;
+                ui.horizontal(|ui| {
+                    ui.label("Find");
+                    ui.add(egui::TextEdit::singleline(&mut self.find_query).desired_width(150.0).hint_text("Text to find"));
+                    ui.label("Replace");
+                    ui.add(egui::TextEdit::singleline(&mut self.replace_query).desired_width(150.0).hint_text("Replacement"));
+                    let count = if self.find_query.is_empty() { 0 } else { self.editor_text.matches(&self.find_query).count() };
+                    ui.label(format!("{count} match(es)"));
+                    if ui.button("Replace all").clicked() { replace_requested = true; }
+                    if ui.small_button("×").on_hover_text("Close find and replace").clicked() { self.show_find_replace = false; }
+                });
+                if replace_requested {
+                    let (updated, count) = replace_all_matches(&self.editor_text, &self.find_query, &self.replace_query);
+                    if count > 0 {
+                        self.editor_text = updated;
+                        self.is_dirty = true;
+                        self.sync_active_tab();
+                        self.state.status = format!("Replaced {count} occurrence(s).");
+                    }
+                }
+            }
             let extension = self.current_file.as_deref()
                 .and_then(|path| path.extension())
                 .and_then(|extension| extension.to_str())
@@ -1259,5 +1300,32 @@ mod logcat_filter_tests {
         let debug_line = "12-31 10:00:00.000  123  123 D Sample: debug";
         assert!(!LogcatFilter::Error.matches(debug_line));
         assert!(!LogcatFilter::Warn.matches(debug_line));
+    }
+}
+
+
+#[cfg(test)]
+mod find_replace_tests {
+    use super::replace_all_matches;
+
+    #[test]
+    fn replaces_all_matching_occurrences() {
+        let (updated, count) = replace_all_matches("hello world hello", "hello", "hi");
+        assert_eq!(updated, "hi world hi");
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn empty_search_does_not_modify_text() {
+        let (updated, count) = replace_all_matches("keep this", "", "x");
+        assert_eq!(updated, "keep this");
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn no_match_keeps_original_text() {
+        let (updated, count) = replace_all_matches("hello", "bye", "hi");
+        assert_eq!(updated, "hello");
+        assert_eq!(count, 0);
     }
 }
