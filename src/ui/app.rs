@@ -442,7 +442,7 @@ impl eframe::App for StudioApp {
                 ui.fonts_mut(|fonts| fonts.layout_job(job))
             };
             let line_count = self.editor_text.lines().count().max(1);
-            let mut response = None;
+            let mut editor_changed = false;
             egui::ScrollArea::vertical()
                 .id_salt("source_editor_scroll")
                 .auto_shrink([false, false])
@@ -471,11 +471,10 @@ impl eframe::App for StudioApp {
                                 .layouter(&mut layouter)
                                 .lock_focus(true),
                         );
-                        response = Some(editor_response);
+                        editor_changed = editor_response.changed();
                     });
                 });
-            let response = response.expect("editor response is created inside the scroll area");
-            if response.changed() {
+            if editor_changed {
                 self.is_dirty = true;
                 self.state.status = "Modified".to_owned();
             }
