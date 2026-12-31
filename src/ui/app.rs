@@ -127,6 +127,20 @@ impl StudioApp {
                         .map(|device| device.serial.clone());
                 }
             }
+            match &event {
+                AppEvent::LogcatLine(line) => {
+                    self.logcat_lines.push(line.clone());
+                    if self.logcat_lines.len() > 3000 {
+                        let excess = self.logcat_lines.len() - 3000;
+                        self.logcat_lines.drain(0..excess);
+                    }
+                }
+                AppEvent::LogcatStopped(_) => {
+                    self.is_logcat_running = false;
+                    self.logcat_stop_tx = None;
+                }
+                _ => {}
+            }
             self.state.apply(event);
         }
     }
