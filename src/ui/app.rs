@@ -154,6 +154,11 @@ pub struct StudioApp {
     terminal_lines: Vec<String>,
     is_terminal_running: bool,
     active_process_stop_tx: Option<oneshot::Sender<()>>,
+    avds: Vec<String>,
+    selected_avd: Option<String>,
+    is_loading_avds: bool,
+    is_emulator_running: bool,
+    emulator_stop_tx: Option<oneshot::Sender<()>>,
 }
 
 #[derive(Debug, Clone)]
@@ -234,6 +239,11 @@ impl StudioApp {
             terminal_lines: Vec::new(),
             is_terminal_running: false,
             active_process_stop_tx: None,
+            avds: Vec::new(),
+            selected_avd: None,
+            is_loading_avds: false,
+            is_emulator_running: false,
+            emulator_stop_tx: None,
         }
     }
 
@@ -242,6 +252,13 @@ impl StudioApp {
             if matches!(&event, AppEvent::BuildFinished { .. }) {
                 self.is_building = false;
                 self.active_process_stop_tx = None;
+            }
+            if let AppEvent::AvdsFound { avds, .. } = &event {
+                self.avds = avds.clone();
+                self.is_loading_avds = false;
+                if !self.selected_avd.as_ref().is_some_and(|name| self.avds.contains(name)) {
+                    self.selected_avd = self.avds.first().cloned();
+                }
             }
             if let AppEvent::DevicesFound { devices, .. } = &event {
                 self.adb_devices = devices.clone();
@@ -331,6 +348,71 @@ impl StudioApp {
             };
             let _ = sender.send(AppEvent::DevicesFound { devices, message });
         });
+    }
+
+    fn refresh_avds(&mut self) {
+        if self.is_loading_avds { return; }
+        self.is_loading_avds = true;
+        let sender = self.event_tx.clone();
+        let emulator = crate::emulator::manager::executable_path();
+        self.runtime.spawn(async move {
+            let result = Command::new(emulator).arg("-list-avds").output().await;
+            let (avds, message) = match result {
+                Ok(output) if output.status.success() => {
+                    let names = String::from_utf8_lossy(&output.stdout);
+                    let avds = crate::emulator::manager::parse_avds(&names);
+                    let message = if avds.is_empty() { "Emulator: no AVDs configured.".to_owned() }
+                        else { format!("Emulator: found {} AVD(s).", avds.len()) };
+                    (avds, message)
+                }
+                Ok(output) => (Vec::new(), format!("AVD discovery failed: {}", String::from_utf8_lossy(&output.stderr))),
+                Err(error) => (Vec::new(), format!("Could not launch Android Emulator: {error}")),
+            };
+            let _ = sender.send(AppEvent::AvdsFound { avds, message });
+        });
+    }
+
+    fn start_emulator(&mut self) {
+        if self.is_emulator_running { return; }
+        let Some(avd) = self.selected_avd.clone() else {
+            self.state.status = "Select an AVD before starting the emulator.".to_owned();
+            return;
+        };
+        let executable = crate::emulator::manager::executable_path();
+        let (stop_tx, mut stop_rx) = oneshot::channel();
+        self.emulator_stop_tx = Some(stop_tx);
+        self.is_emulator_running = true;
+        self.state.status = format!("Starting emulator: {avd}…");
+        let sender = self.event_tx.clone();
+        self.runtime.spawn(async move {
+            let mut child = match Command::new(executable).arg("-avd").arg(&avd)
+                .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+                .kill_on_drop(true).spawn() {
+                Ok(child) => child,
+                Err(error) => {
+                    let _ = sender.send(AppEvent::EmulatorFinished(format!("Emulator failed to start: {error}")));
+                    return;
+                }
+            };
+            let status = tokio::select! {
+                result = child.wait() => match result {
+                    Ok(status) => format!("Emulator process exited with {status}."),
+                    Err(error) => format!("Emulator process error: {error}"),
+                },
+                _ = &mut stop_rx => {
+                    terminate_child(&mut child).await;
+                    "Emulator stopped.".to_owned()
+                }
+            };
+            let _ = sender.send(AppEvent::EmulatorFinished(status));
+        });
+    }
+
+    fn stop_emulator(&mut self) {
+        if let Some(stop) = self.emulator_stop_tx.take() {
+            let _ = stop.send(());
+            self.state.status = "Stopping emulator…".to_owned();
+        }
     }
 
     fn run_terminal_command(&mut self) {
@@ -769,13 +851,28 @@ impl StudioApp {
     fn render_emulator_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.heading("EMULATOR");
-            let label = if self.is_discovering_devices { "Searching…" } else { "↻ Refresh" };
-            if ui.add_enabled(!self.is_discovering_devices, egui::Button::new(label)).clicked() {
-                self.refresh_adb_devices();
-            }
+            let label = if self.is_loading_avds { "Loading…" } else { "↻ AVDs" };
+            if ui.add_enabled(!self.is_loading_avds, egui::Button::new(label)).clicked() { self.refresh_avds(); }
+            if ui.add_enabled(!self.is_emulator_running && self.selected_avd.is_some(), egui::Button::new("▶ Start")).clicked() { self.start_emulator(); }
+            if ui.add_enabled(self.is_emulator_running, egui::Button::new("■ Stop")).clicked() { self.stop_emulator(); }
         });
         ui.separator();
-
+        let mut selected_avd = self.selected_avd.clone().unwrap_or_default();
+        egui::ComboBox::from_label("Virtual device")
+            .selected_text(if selected_avd.is_empty() { "Select an AVD" } else { selected_avd.as_str() })
+            .show_ui(ui, |ui| {
+                for avd in &self.avds { ui.selectable_value(&mut selected_avd, avd.clone(), avd); }
+            });
+        self.selected_avd = if selected_avd.is_empty() { None } else { Some(selected_avd) };
+        if self.avds.is_empty() {
+            ui.label("No virtual devices listed. Select AVDs to discover configured Android emulators.");
+        }
+        ui.separator();
+        ui.heading("CONNECTED DEVICES");
+        ui.horizontal(|ui| {
+            let label = if self.is_discovering_devices { "Searching…" } else { "↻ Refresh ADB" };
+            if ui.add_enabled(!self.is_discovering_devices, egui::Button::new(label)).clicked() { self.refresh_adb_devices(); }
+        });
         let devices = self.adb_devices.clone();
         let mut selected = self.selected_device.clone().unwrap_or_default();
         egui::ComboBox::from_label("Android device")
@@ -783,33 +880,17 @@ impl StudioApp {
             .show_ui(ui, |ui| {
                 for device in &devices {
                     let label = format!("{} ({})", device.serial, device.state);
-                    ui.add_enabled_ui(device.state == "device", |ui| {
-                        ui.selectable_value(&mut selected, device.serial.clone(), label);
-                    });
+                    ui.add_enabled_ui(device.state == "device", |ui| { ui.selectable_value(&mut selected, device.serial.clone(), label); });
                 }
             });
         self.selected_device = if selected.is_empty() { None } else { Some(selected) };
-
-        if devices.is_empty() {
-            ui.add_space(18.0);
-            ui.vertical_centered(|ui| {
-                ui.label(egui::RichText::new("▯").size(64.0).color(egui::Color32::from_gray(110)));
-                ui.heading("No Android devices");
-                ui.label("Connect a phone with USB debugging enabled,");
-                ui.label("or start an Android emulator, then refresh.");
+        for device in &devices {
+            let color = if device.state == "device" { egui::Color32::from_rgb(90, 190, 125) } else { egui::Color32::from_rgb(220, 160, 70) };
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("●").color(color));
+                ui.label(&device.serial);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(&device.state); });
             });
-        } else {
-            ui.add_space(8.0);
-            for device in &devices {
-                let color = if device.state == "device" { egui::Color32::from_rgb(90, 190, 125) } else { egui::Color32::from_rgb(220, 160, 70) };
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("●").color(color));
-                    ui.label(&device.serial);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(&device.state);
-                    });
-                });
-            }
         }
     }
 
