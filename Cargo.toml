@@ -7,6 +7,7 @@ license = "MIT"
 
 [dependencies]
 eframe = "0.31"
+egui = "0.31"
 rfd = "0.15"
 egui_dock = "0.16"
 ropey = "1.6"
