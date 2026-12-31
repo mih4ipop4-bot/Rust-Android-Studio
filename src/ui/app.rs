@@ -441,7 +441,7 @@ impl eframe::App for StudioApp {
                 let job = highlighted_layout(buffer.as_str(), extension.as_deref(), wrap_width);
                 ui.fonts(|fonts| fonts.layout_job(job))
             };
-            let line_count = self.editor_text.lines().count().max(1);
+            let line_count = self.editor_text.split('\n').count().max(1);
             let mut editor_changed = false;
             egui::ScrollArea::vertical()
                 .id_salt("source_editor_scroll")
