@@ -14,10 +14,13 @@ use crate::editor::syntax::{highlighted_layout, syntax_name_for_path};
 async fn terminate_child(child: &mut tokio::process::Child) {
     #[cfg(target_os = "windows")]
     if let Some(pid) = child.id() {
-        let _ = Command::new("taskkill")
+        let result = Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .output()
             .await;
+        if result.is_err() || result.is_ok_and(|output| !output.status.success()) {
+            let _ = child.kill().await;
+        }
     }
 
     #[cfg(not(target_os = "windows"))]
