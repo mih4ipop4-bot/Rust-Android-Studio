@@ -295,6 +295,10 @@ impl StudioApp {
                     self.is_terminal_running = false;
                     self.active_process_stop_tx = None;
                 },
+                AppEvent::EmulatorFinished(_) => {
+                    self.is_emulator_running = false;
+                    self.emulator_stop_tx = None;
+                },
                 _ => {}
             }
             self.state.apply(event);
