@@ -6,7 +6,7 @@ use tokio::runtime::Handle;
 
 use crate::core::app_state::AppState;
 use crate::core::events::AppEvent;
-use crate::editor::syntax::syntax_name_for_path;
+use crate::editor::syntax::{highlighted_layout, syntax_name_for_path};
 
 pub struct StudioApp {
     state: AppState,
@@ -433,11 +433,20 @@ impl eframe::App for StudioApp {
                 ui.label(format!("Syntax: {syntax}"));
             });
             ui.separator();
+            let extension = self.current_file.as_deref()
+                .and_then(|path| path.extension())
+                .and_then(|extension| extension.to_str())
+                .map(str::to_owned);
+            let mut layouter = move |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
+                let job = highlighted_layout(buffer.as_str(), extension.as_deref(), wrap_width);
+                ui.fonts_mut(|fonts| fonts.layout_job(job))
+            };
             let response = ui.add(
                 egui::TextEdit::multiline(&mut self.editor_text)
-                    .code_editor()
+                    .font(egui::TextStyle::Monospace)
                     .desired_width(f32::INFINITY)
                     .desired_rows(24)
+                    .layouter(&mut layouter)
                     .lock_focus(true),
             );
             if response.changed() {
