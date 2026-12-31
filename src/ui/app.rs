@@ -22,6 +22,9 @@ pub struct StudioApp {
     pending_action: Option<PendingAction>,
     project_root: Option<PathBuf>,
     project_entries: Vec<(PathBuf, usize, bool)>,
+    adb_devices: Vec<crate::tooling::adb::AdbDevice>,
+    selected_device: Option<String>,
+    is_discovering_devices: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +61,9 @@ impl StudioApp {
             pending_action: None,
             project_root: None,
             project_entries: Vec::new(),
+            adb_devices: Vec::new(),
+            selected_device: None,
+            is_discovering_devices: false,
         }
     }
 
@@ -65,6 +71,18 @@ impl StudioApp {
         while let Ok(event) = self.event_rx.try_recv() {
             if matches!(&event, AppEvent::BuildFinished { .. }) {
                 self.is_building = false;
+            }
+            if let AppEvent::DevicesFound { devices, .. } = &event {
+                self.adb_devices = devices.clone();
+                self.is_discovering_devices = false;
+                let selected_is_available = self.selected_device.as_ref().is_some_and(|serial| {
+                    self.adb_devices.iter().any(|device| device.serial == *serial && device.state == "device")
+                });
+                if !selected_is_available {
+                    self.selected_device = self.adb_devices.iter()
+                        .find(|device| device.state == "device")
+                        .map(|device| device.serial.clone());
+                }
             }
             self.state.apply(event);
         }
@@ -84,6 +102,39 @@ impl StudioApp {
         } else {
             self.new_file();
         }
+    }
+
+    fn refresh_adb_devices(&mut self) {
+        if self.is_discovering_devices {
+            return;
+        }
+        self.is_discovering_devices = true;
+        self.state.status = "Searching for Android devices…".to_owned();
+        let sender = self.event_tx.clone();
+        self.runtime.spawn(async move {
+            let result = Command::new(crate::tooling::adb::executable_name())
+                .args(["devices", "-l"])
+                .output()
+                .await;
+            let (devices, message) = match result {
+                Ok(output) if output.status.success() => {
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    let devices = crate::tooling::adb::parse_devices(&text);
+                    let message = if devices.is_empty() {
+                        "ADB: no Android devices detected.".to_owned()
+                    } else {
+                        format!("ADB: detected {} device(s).", devices.len())
+                    };
+                    (devices, message)
+                }
+                Ok(output) => {
+                    let error = String::from_utf8_lossy(&output.stderr);
+                    (Vec::new(), format!("ADB devices failed: {error}"))
+                }
+                Err(error) => (Vec::new(), format!("Could not launch ADB: {error}")),
+            };
+            let _ = sender.send(AppEvent::DevicesFound { devices, message });
+        });
     }
 
     fn start_gradle_build(&mut self) {
@@ -148,6 +199,14 @@ impl StudioApp {
             self.state.push_log(format!("Run not started: missing {}", wrapper.display()));
             return;
         }
+        let Some(selected_device) = self.selected_device.clone() else {
+            self.state.status = "Connect an Android device and refresh ADB devices before running.".to_owned();
+            return;
+        };
+        if !self.adb_devices.iter().any(|device| device.serial == selected_device && device.state == "device") {
+            self.state.status = "The selected Android device is not authorized or connected.".to_owned();
+            return;
+        }
         let Some(application_id) = crate::tooling::gradle::application_id(&project_root) else {
             self.state.status = "Could not find applicationId in app/build.gradle(.kts).".to_owned();
             self.state.push_log("Run aborted: Android applicationId was not found.");
@@ -172,7 +231,7 @@ impl StudioApp {
                 command.arg("installDebug");
                 command
             };
-            let install = gradle.current_dir(&project_root).output().await;
+            let install = gradle.current_dir(&project_root).env("ANDROID_SERIAL", &selected_device).output().await;
             let (success, mut details) = match install {
                 Ok(output) => {
                     let mut details = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -189,7 +248,7 @@ impl StudioApp {
             let (success, message) = if success {
                 let adb_name = crate::tooling::adb::executable_name();
                 let launch = Command::new(adb_name)
-                    .args(["shell", "monkey", "-p", application_id.as_str(), "1"])
+                    .args(["-s", selected_device.as_str(), "shell", "monkey", "-p", application_id.as_str(), "1"])
                     .current_dir(&project_root)
                     .output()
                     .await;
@@ -392,24 +451,51 @@ impl StudioApp {
         ui.label("▸ Emulator");
     }
 
-    fn render_emulator_panel(&self, ui: &mut egui::Ui) {
+    fn render_emulator_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.heading("EMULATOR");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label("Not connected");
-            });
+            let label = if self.is_discovering_devices { "Searching…" } else { "↻ Refresh" };
+            if ui.add_enabled(!self.is_discovering_devices, egui::Button::new(label)).clicked() {
+                self.refresh_adb_devices();
+            }
         });
         ui.separator();
-        ui.vertical_centered(|ui| {
-            ui.add_space(42.0);
-            ui.label(egui::RichText::new("▯").size(76.0).color(egui::Color32::from_gray(110)));
+
+        let devices = self.adb_devices.clone();
+        let mut selected = self.selected_device.clone().unwrap_or_default();
+        egui::ComboBox::from_label("Android device")
+            .selected_text(if selected.is_empty() { "Select a device" } else { selected.as_str() })
+            .show_ui(ui, |ui| {
+                for device in &devices {
+                    let label = format!("{} ({})", device.serial, device.state);
+                    ui.add_enabled_ui(device.state == "device", |ui| {
+                        ui.selectable_value(&mut selected, device.serial.clone(), label);
+                    });
+                }
+            });
+        self.selected_device = if selected.is_empty() { None } else { Some(selected) };
+
+        if devices.is_empty() {
+            ui.add_space(18.0);
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new("▯").size(64.0).color(egui::Color32::from_gray(110)));
+                ui.heading("No Android devices");
+                ui.label("Connect a phone with USB debugging enabled,");
+                ui.label("or start an Android emulator, then refresh.");
+            });
+        } else {
             ui.add_space(8.0);
-            ui.heading("Android Emulator");
-            ui.label("No virtual device selected");
-            ui.add_space(12.0);
-            ui.label("Device discovery and emulator controls");
-            ui.label("will be enabled in a later stage.");
-        });
+            for device in &devices {
+                let color = if device.state == "device" { egui::Color32::from_rgb(90, 190, 125) } else { egui::Color32::from_rgb(220, 160, 70) };
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("●").color(color));
+                    ui.label(&device.serial);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(&device.state);
+                    });
+                });
+            }
+        }
     }
 
     fn render_unsaved_changes_dialog(&mut self, ctx: &egui::Context) {
