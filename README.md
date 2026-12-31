@@ -15,13 +15,14 @@ The current workspace includes:
 - Project folder explorer with file opening and refresh.
 - Syntax highlighting and line-number gutter.
 - Resizable Project, Editor, Emulator, and Build Output panels.
-- Asynchronous Gradle `assembleDebug` execution.
+- Asynchronous Gradle `assembleDebug` execution with live stdout/stderr streaming.
 - ADB device discovery through `adb devices -l`.
 - Device selection, including visible unauthorized/offline states.
 - Run action using Gradle `installDebug` and ADB to launch the selected package.
 - Live ADB Logcat stream with Start/Stop controls and All, Debug, Info, Warn, and Error filters.
 - Logcat output is capped to the latest 3,000 lines to keep the UI responsive.
 - Build/task results and status messages in the UI.
+- Project-scoped command terminal with asynchronous execution and live output (Windows `cmd.exe`, Unix `sh`).
 
 File operations currently use UTF-8 text. Binary files are not supported by the editor.
 
@@ -65,4 +66,4 @@ The UI does not wait synchronously for external build/device processes. Tooling 
 
 ## Not implemented yet
 
-Live streaming of Gradle output, Logcat streaming, interactive terminal, emulator lifecycle controls, and process cancellation (Stop) remain future work.
+Persistent interactive shell sessions, emulator lifecycle controls, and cancellation of Gradle/terminal tasks from the global Stop button remain future work.
