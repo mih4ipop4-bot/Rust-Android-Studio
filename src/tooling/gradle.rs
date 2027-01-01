@@ -116,6 +116,18 @@ mod artifact_tests {
     }
 
     #[test]
+    fn finds_flavored_apk_in_nested_variant_directory() {
+        let root = std::env::temp_dir().join(format!("rustdroid-apk-flavor-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let apk_dir = root.join("app/build/outputs/apk/demo/debug");
+        fs::create_dir_all(&apk_dir).expect("create flavored output directory");
+        let apk = apk_dir.join("app-demo-debug.apk");
+        fs::write(&apk, b"test").expect("write flavored APK");
+        assert_eq!(find_apk(&root, "Debug"), Some(apk));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn missing_apk_returns_none() {
         let root = std::env::temp_dir().join(format!("rustdroid-apk-missing-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
