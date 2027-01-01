@@ -4,6 +4,7 @@ pub enum AppEvent {
     Log(String),
     Status(String),
     BuildOutput(String),
+    BuildArtifactFound(Option<std::path::PathBuf>),
     TerminalOutput(String),
     TerminalFinished(String),
     BuildFinished { task: String, success: bool, message: String },
