@@ -142,3 +142,58 @@ mod artifact_tests {
         assert_eq!(find_apk(&root, "Release"), None);
     }
 }
+
+#[cfg(test)]
+mod application_id_tests {
+    use super::application_id;
+    use std::fs;
+
+    fn test_project(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "rustdroid-application-id-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("app")).expect("create app module");
+        root
+    }
+
+    #[test]
+    fn reads_application_id_from_kotlin_gradle_file() {
+        let root = test_project("kotlin");
+        fs::write(
+            root.join("app/build.gradle.kts"),
+            "android {\n    defaultConfig {\n        applicationId = \"ro.example.demo\"\n    }\n}\n",
+        )
+        .expect("write Kotlin Gradle file");
+
+        assert_eq!(application_id(&root).as_deref(), Some("ro.example.demo"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn reads_application_id_from_groovy_gradle_file() {
+        let root = test_project("groovy");
+        fs::write(
+            root.join("app/build.gradle"),
+            "android {\n    defaultConfig {\n        applicationId \"ro.example.legacy\"\n    }\n}\n",
+        )
+        .expect("write Groovy Gradle file");
+
+        assert_eq!(application_id(&root).as_deref(), Some("ro.example.legacy"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ignores_invalid_application_id_values() {
+        let root = test_project("invalid");
+        fs::write(
+            root.join("app/build.gradle"),
+            "defaultConfig {\n    applicationId = \"ro..invalid\"\n}\n",
+        )
+        .expect("write invalid Gradle file");
+
+        assert_eq!(application_id(&root), None);
+        let _ = fs::remove_dir_all(root);
+    }
+}
