@@ -10,6 +10,7 @@ impl AppState {
     pub fn apply(&mut self, event: AppEvent) {
         match event {
             AppEvent::Log(message) => self.push_log(message),
+            AppEvent::BuildArtifactFound(_) => {},
             AppEvent::BuildOutput(message) => {
                 if let Some(task) = message.trim_start().strip_prefix("> Task ") {
                     self.status = format!("Gradle: {task}");
