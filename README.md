@@ -11,9 +11,11 @@ The native desktop shell, non-blocking UI/event foundation, Ropey-backed editor 
 The current workspace includes:
 - Create, open, save, and Save As for UTF-8 source/text files.
 - `Ctrl+O` to open and `Ctrl+S` to save.
-- Unsaved-change confirmation before replacing the current buffer.
+- Multi-document editor tabs with per-tab unsaved indicators; opening an already-open file switches to its existing tab.
 - Project folder explorer with file opening and refresh.
 - Syntax highlighting and line-number gutter.
+- Find/Replace with occurrence count and Replace All (`Ctrl+F`).
+- Debug/Release build variant selection for Gradle Build and Run.
 - Resizable Project, Editor, Emulator, and Build Output panels.
 - Asynchronous Gradle `assembleDebug` execution with live stdout/stderr streaming and active-task status (without fabricated percentage progress).
 - ADB device discovery through `adb devices -l`.
