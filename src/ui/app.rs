@@ -152,6 +152,7 @@ pub struct StudioApp {
     active_tab: usize,
     is_building: bool,
     build_variant: BuildVariant,
+    last_built_apk: Option<PathBuf>,
     runtime: Handle,
     bottom_tab: BottomTab,
     project_root: Option<PathBuf>,
@@ -269,6 +270,7 @@ impl StudioApp {
             active_tab: 0,
             is_building: false,
             build_variant: BuildVariant::Debug,
+            last_built_apk: None,
             runtime,
             bottom_tab: BottomTab::Build,
             project_root: None,
@@ -297,6 +299,14 @@ impl StudioApp {
 
     fn collect_background_events(&mut self) {
         while let Ok(event) = self.event_rx.try_recv() {
+            if let AppEvent::BuildArtifactFound(path) = &event {
+                self.last_built_apk = path.clone();
+                if let Some(path) = path {
+                    self.state.push_log(format!("APK artifact: {}", path.display()));
+                } else {
+                    self.state.push_log("No APK artifact was found in the expected Gradle output folder.");
+                }
+            }
             if matches!(&event, AppEvent::BuildFinished { .. }) {
                 self.is_building = false;
                 self.active_process_stop_tx = None;
@@ -651,6 +661,8 @@ impl StudioApp {
 
         self.is_building = true;
         let task = self.build_variant.assemble_task();
+        let variant = self.build_variant.label().to_ascii_lowercase();
+        self.last_built_apk = None;
         self.state.status = format!("Gradle {task} running…");
         let (stop_tx, stop_rx) = oneshot::channel();
         self.active_process_stop_tx = Some(stop_tx);
@@ -674,6 +686,10 @@ impl StudioApp {
                 Ok(status) => (status.success(), format!("Gradle {task} exited with {status}.")),
                 Err(error) => (false, error),
             };
+            if success {
+                let artifact = crate::tooling::gradle::find_apk(&project_root, &variant);
+                let _ = sender.send(AppEvent::BuildArtifactFound(artifact));
+            }
             let _ = sender.send(AppEvent::BuildFinished { task: "Gradle build".to_owned(), success, message });
         });
     }
@@ -713,6 +729,8 @@ impl StudioApp {
         self.active_process_stop_tx = Some(stop_tx);
         self.active_process_launch_stop_tx = Some(launch_stop_tx);
         let install_task = self.build_variant.install_task();
+        let variant = self.build_variant.label().to_ascii_lowercase();
+        self.last_built_apk = None;
         self.state.push_log(format!("> Gradle: {install_task} ({})", project_root.display()));
 
         let sender = self.event_tx.clone();
@@ -746,6 +764,10 @@ impl StudioApp {
             } else {
                 (false, details)
             };
+            if success {
+                let artifact = crate::tooling::gradle::find_apk(&project_root, &variant);
+                let _ = sender.send(AppEvent::BuildArtifactFound(artifact));
+            }
             let _ = sender.send(AppEvent::BuildFinished { task: "Install & launch".to_owned(), success, message });
         });
     }
@@ -1054,6 +1076,19 @@ impl StudioApp {
                 ui.separator();
                 match self.bottom_tab {
                     BottomTab::Build => {
+                        ui.horizontal(|ui| {
+                            if let Some(apk) = self.last_built_apk.clone() {
+                                ui.label(format!("APK: {}", apk.display()));
+                                if ui.button("Show in Explorer").clicked() {
+                                    let _ = std::process::Command::new("explorer.exe")
+                                        .arg(format!("/select,{}", apk.display()))
+                                        .spawn();
+                                }
+                            } else {
+                                ui.label("APK artifact: not available yet");
+                            }
+                        });
+                        ui.separator();
                         ui.label("Build output");
                         egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
                             for line in &self.state.logs {
