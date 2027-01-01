@@ -55,8 +55,8 @@ pub fn find_apk(project_dir: &Path, variant: &str) -> Option<std::path::PathBuf>
         .join("app")
         .join("build")
         .join("outputs")
-        .join("apk")
-        .join(variant.to_ascii_lowercase());
+        .join("apk");
+    let variant = variant.to_ascii_lowercase();
 
     let mut pending = vec![(output_dir, 0usize)];
     let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
@@ -82,6 +82,14 @@ pub fn find_apk(project_dir: &Path, variant: &str) -> Option<std::path::PathBuf>
 
             if !file_type.is_file()
                 || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("apk"))
+                || !path
+                    .parent()
+                    .and_then(|parent| parent.strip_prefix(project_dir.join("app/build/outputs/apk")).ok())
+                    .is_some_and(|relative| {
+                        relative
+                            .components()
+                            .any(|component| component.as_os_str().to_string_lossy().eq_ignore_ascii_case(&variant))
+                    })
             {
                 continue;
             }
