@@ -47,19 +47,56 @@ pub fn application_id(project_dir: &Path) -> Option<String> {
 }
 
 /// Finds the most recently modified APK produced for a build variant.
+///
+/// Gradle may place flavored APKs in nested directories (for example
+/// `outputs/apk/demo/debug/`), so the variant directory is searched recursively.
 pub fn find_apk(project_dir: &Path, variant: &str) -> Option<std::path::PathBuf> {
-    let output_dir = project_dir.join("app").join("build").join("outputs").join("apk").join(variant.to_ascii_lowercase());
-    let entries = std::fs::read_dir(output_dir).ok()?;
-    entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("apk")))
-        .filter_map(|path| {
-            let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
-            Some((modified, path))
-        })
-        .max_by_key(|(modified, _)| *modified)
-        .map(|(_, path)| path)
+    let output_dir = project_dir
+        .join("app")
+        .join("build")
+        .join("outputs")
+        .join("apk")
+        .join(variant.to_ascii_lowercase());
+
+    let mut pending = vec![(output_dir, 0usize)];
+    let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+    const MAX_DEPTH: usize = 8;
+
+    while let Some((directory, depth)) = pending.pop() {
+        let entries = match std::fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(_) => continue,
+        };
+
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(_) => continue,
+            };
+
+            if file_type.is_dir() && depth < MAX_DEPTH {
+                pending.push((path, depth + 1));
+                continue;
+            }
+
+            if !file_type.is_file()
+                || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("apk"))
+            {
+                continue;
+            }
+
+            let Some(modified) = entry.metadata().ok().and_then(|metadata| metadata.modified().ok()) else {
+                continue;
+            };
+
+            if newest.as_ref().is_none_or(|(current, _)| modified > *current) {
+                newest = Some((modified, path));
+            }
+        }
+    }
+
+    newest.map(|(_, path)| path)
 }
 
 #[cfg(test)]
