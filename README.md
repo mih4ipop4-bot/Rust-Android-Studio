@@ -24,6 +24,7 @@ The current workspace includes:
 - Live ADB Logcat stream with Start/Stop controls and All, Debug, Info, Warn, and Error filters.
 - Logcat output is capped to the latest 3,000 lines to keep the UI responsive.
 - Build/task results and status messages in the UI.
+- Automatic APK artifact discovery after successful Gradle builds, including nested product-flavor output folders; the resulting file path is shown in Build Output with a **Show in Explorer** action.
 - Project-scoped command terminal with asynchronous execution and live output (Windows `cmd.exe`, Unix `sh`).
 - Stop control for active Gradle Build/Run and terminal commands, including Windows process-tree termination.
 - Build Output history is capped at 5,000 lines; terminal at 2,000 and Logcat at 3,000.
