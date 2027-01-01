@@ -1079,6 +1079,17 @@ impl StudioApp {
                         ui.horizontal(|ui| {
                             if let Some(apk) = self.last_built_apk.clone() {
                                 ui.label(format!("APK: {}", apk.display()));
+                                if let Ok(metadata) = std::fs::metadata(&apk) {
+                                    let size = metadata.len();
+                                    let size_label = if size >= 1024 * 1024 {
+                                        format!("{:.2} MiB", size as f64 / (1024.0 * 1024.0))
+                                    } else if size >= 1024 {
+                                        format!("{:.1} KiB", size as f64 / 1024.0)
+                                    } else {
+                                        format!("{size} B")
+                                    };
+                                    ui.label(format!("Size: {size_label}"));
+                                }
                                 if ui.button("Copy path").on_hover_text("Copy APK path").clicked() {
                                     ui.ctx().copy_text(apk.display().to_string());
                                 }
