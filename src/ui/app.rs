@@ -1079,6 +1079,9 @@ impl StudioApp {
                         ui.horizontal(|ui| {
                             if let Some(apk) = self.last_built_apk.clone() {
                                 ui.label(format!("APK: {}", apk.display()));
+                                if ui.button("Copy path").on_hover_text("Copy APK path").clicked() {
+                                    ui.ctx().copy_text(apk.display().to_string());
+                                }
                                 if ui.button("Show in Explorer").clicked() {
                                     let _ = std::process::Command::new("explorer.exe")
                                         .arg(format!("/select,{}", apk.display()))
